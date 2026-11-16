@@ -1,0 +1,25 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "CDEX (cdex-debug serve)",
+      "type": "cppdbg",
+      "request": "launch",
+      "preLaunchTask": "cdex-debug serve",
+      // Required by cppdbg, not loaded: gdb gets the modules from the proxy.
+      "program": "/usr/bin/cdex-debug",
+      "cwd": "${workspaceFolder}",
+      "targetArchitecture": "x86",
+      "MIMode": "gdb",
+      "miDebuggerPath": "gdb",
+      // Marks the target as remote: Pause sends -exec-interrupt.
+      "miDebuggerServerAddress": "localhost:2345",
+      "customLaunchSetupCommands": [
+        // Source paths; makes "kill" (sent on Stop) detach.
+        { "text": "source ~/.cache/cdex-debug/gdbinit" },
+        { "text": "target remote localhost:2345" }
+      ],
+      "launchCompleteCommand": "exec-continue"
+    }
+  ]
+}

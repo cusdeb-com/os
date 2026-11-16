@@ -346,6 +346,7 @@ install-in-container:
 	install -m 644 runtime/bin/create-cusdeb-shortcuts.js "$(CDEX_DIR)/create-cusdeb-shortcuts.js"
 	install -m 644 "$(CLASSES_REG)" "$(CDEX_DIR)/reactos-classes.reg"
 	install -m 644 dpi-steps "$(CDEX_DIR)/dpi-steps"
+	install -m 644 runtime/config/wine/dll-overrides.sh "$(CDEX_DIR)/dll-overrides.sh"
 	@echo "=== Installing session/config files ==="
 	install -D -m 644 runtime/xsessions/cusdeb-win32.desktop "$(DESTDIR)/usr/share/xsessions/cusdeb-win32.desktop"
 	install -D -m 644 runtime/config/lightdm/50-cusdeb-greeter.conf "$(DESTDIR)/etc/lightdm/lightdm.conf.d/50-cusdeb-greeter.conf"

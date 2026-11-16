@@ -1,0 +1,610 @@
+#!/bin/bash
+# cdex-debug: debug CDEX (ReactOS user mode), Wine and Windows programs in the
+# CDEX session. See core/cdex/debug/README.md and NOTES.md.
+set -euo pipefail
+
+CRASH_CMD='Z:\usr\share\cdex-debug\crash.cmd'
+AEDEBUG='HKLM\Software\Microsoft\Windows NT\CurrentVersion\AeDebug'
+WINE_DEBUG_KEY='HKCU\Software\Wine\Debug'
+CONF=${XDG_CONFIG_HOME:-$HOME/.config}/cdex-debug.conf
+CACHE=$HOME/.cache/cdex-debug
+GDBINIT=$CACHE/gdbinit
+UNIX_LIBS=/usr/share/cdex-debug/unix-libs.py
+
+# Same environment as the CDEX session; WINEDEBUG passes through. Without
+# DISPLAY (over SSH) programs open on the session display.
+export WINEPREFIX="${WINEPREFIX:-$HOME/.wine}" WINEARCH="${WINEARCH:-win64}"
+export DISPLAY="${DISPLAY:-:0}"
+
+usage() {
+  cat <<'EOF'
+Usage: cdex-debug <command> [args]
+
+  ps                              list Windows processes (wpid, threads, name)
+  gdb <target> [args]             gdb on a program (launch or attach)
+  serve [--port N] <target> [args]
+                                  only the proxy, for gdb in an IDE:
+                                  target remote localhost:N (default 2345)
+  menu                            pick a process or program in a dialog and
+                                  run "cdex-debug gdb" on it in xterm
+  winedbg <target> [args]         interactive winedbg with the source path set
+  bt <wpid|name>                  backtrace of all threads, then detach
+  trace <relay|snoop|seh|win> <exe> [args]
+                                  run with WINEDEBUG tracing into a log file
+  crash enable|disable            install/remove the crash handler (AeDebug)
+  crash list                      list collected crashes
+  crash show [id]                 print a crash report (default: latest)
+  crash replay <id|file.mdmp>     open a 32-bit minidump in winedbg
+  unix <pid|wpid|name>            gdb -p on the unix side (ntdll.so, winex11)
+
+<wpid>: a Windows process id as "ps" prints it, 0x<hex>. A number without
+0x is a unix pid, which only "unix" takes.
+<target>: a wpid, a running process name (.exe optional), otherwise a
+program to launch (C:\path, unix path or a name in C:\reactos).
+Sources: $CDEX_SRC and $WINE_SRC (also read from ~/.config/cdex-debug.conf),
+else core/cdex/src and core/wine/src searched upwards from the cwd.
+EOF
+}
+
+# "menu" runs from the Start menu without a terminal: show errors in a dialog.
+gui=
+die() {
+  echo "cdex-debug: $*" >&2
+  [ -z "$gui" ] || yad --error --title=cdex-debug --no-markup --text="$*" --button=OK:0 || true
+  exit 1
+}
+warn() { echo "cdex-debug: $*" >&2; }
+
+cleanup() { trace_restore; release_proxy; }
+trap cleanup EXIT
+
+# Take the lock file $1 until this script exits; fails if another cdex-debug
+# holds it. In /run/lock the file may be someone else's: it is only opened
+# for reading, and only if it is a regular file.
+lock_fd=
+take_lock() {
+  local f=$1
+  [ -e "$f" ] || [ -L "$f" ] || (umask 022; : >"$f") 2>/dev/null || true
+  if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+    die "lock file $f is not a regular file"
+  fi
+  { exec {lock_fd}<"$f"; } 2>/dev/null || die "cannot open lock file $f"
+  flock -n "$lock_fd"
+}
+# For child processes that can outlive this script.
+drop_lock() { [ -z "$lock_fd" ] || exec {lock_fd}<&-; }
+
+# --- Wine environment -------------------------------------------------------
+
+# The DLL overrides of the session: CDEX_DLL_OVERRIDES for every program,
+# REACTOS_DLL_OVERRIDES in addition for the programs in C:\reactos.
+# shellcheck source=../runtime/config/wine/dll-overrides.sh
+. /usr/share/cusdeb/cdex/dll-overrides.sh
+export WINEDLLOVERRIDES="${WINEDLLOVERRIDES-$CDEX_DLL_OVERRIDES}"
+
+# Windows command line of an existing program to launch; adds the ReactOS
+# DLL overrides for C:\reactos\* programs. A bare name is looked up in
+# C:\reactos first, then the way Wine finds it ("where").
+prog=
+resolve_prog() {
+  [[ $1 != -* ]] || die "unknown option $1"
+  prog=$1
+  if [[ $prog == */* && -e $prog ]]; then
+    prog=$(winepath -w "$prog")
+  elif [[ $prog != *[\\/:]* ]]; then
+    local f=${prog%.[eE][xX][eE]}.exe
+    if [ -e "$WINEPREFIX/drive_c/reactos/$f" ]; then
+      prog="C:\\reactos\\$f"
+    else
+      wine where "$prog" >/dev/null 2>&1 || die "no process or program named $1"
+    fi
+  elif [ ! -e "$(winepath -u "$prog")" ]; then
+    die "no such program: $1"
+  fi
+  if [[ ${prog,,} == c:\\reactos\\* ]]; then
+    WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}$REACTOS_DLL_OVERRIDES"
+  fi
+}
+
+info_proc() { winedbg --command "info proc" | tr -d '\r'; }
+
+# "0x<wpid><TAB>name" for every Windows process except this winedbg.
+procs() {
+  info_proc | sed -n "s/^ \([0-9a-f]\{8\}\) .*'\(.*\)'\$/0x\1\t\2/p"
+}
+
+# Name of the process with wpid $1, nothing if there is none.
+wpid_name() {
+  procs | awk -F'\t' -v w="$(printf '0x%08x' "$1")" '$1 == w { print $2 }'
+}
+
+# Set wpid to the 0x wpid of <target> if it names a running process.
+# Must not run in a subshell: die has to exit the script.
+wpid=
+resolve_wpid() {
+  if [[ $1 =~ ^0[xX][0-9a-fA-F]+$ ]]; then
+    [ -n "$(wpid_name "$1")" ] || die "no process with wpid $1"
+    wpid=$(printf '0x%x' "$1")
+    return
+  elif [[ $1 =~ ^[0-9]+$ ]]; then
+    die "$1: a wpid is written 0x<hex>, as \"cdex-debug ps\" prints it"
+  elif [[ $1 =~ ^0[xX][^.\\/]*$ ]]; then
+    die "$1: not a wpid"
+  elif [[ $1 == *[\\/]* ]]; then
+    return 1
+  fi
+  local name=${1,,} hits
+  name=${name%.exe}.exe
+  hits=$(procs | awk -F'\t' -v n="$name" 'tolower($2) == n { print $1 }')
+  [ -n "$hits" ] || return 1
+  [ "$(wc -l <<<"$hits")" -eq 1 ] || die "several processes named $1: ${hits//$'\n'/ }"
+  wpid=$(printf '0x%x' "$hits")
+}
+
+# Set target to the wpid of a running process, else the program and its args.
+target=()
+resolve_target() {
+  if resolve_wpid "$1"; then
+    [ $# -eq 1 ] || warn "$1 is running: attaching, arguments ignored"
+    target=("$wpid")
+  else
+    resolve_prog "$1"
+    target=("$prog" "${@:2}")
+  fi
+}
+
+# --- Sources -----------------------------------------------------------------
+
+# A path that can be an argument of a gdb command: no whitespace, control
+# characters, quotes or backslashes.
+plain() { [[ $1 != *[[:space:][:cntrl:]\'\"\\]* ]]; }
+
+# Source tree: $1 (from the environment), else core/$2/src searched upwards
+# from the cwd. Prints the real path, or nothing with a warning.
+find_tree() {
+  local s=$1
+  if [ -z "$s" ]; then
+    local d=$PWD
+    while [ "$d" != / ] && [ ! -d "$d/core/$2/src" ]; do d=$(dirname "$d"); done
+    [ -d "$d/core/$2/src" ] && s=$d/core/$2/src
+  fi
+  if [ -z "$s" ]; then
+    warn "no $2 sources (set ${2^^}_SRC); source listing disabled"
+    return
+  elif [ ! -d "$s" ]; then
+    warn "no $2 sources: ${2^^}_SRC is not a directory: ${s@Q}"
+    return
+  fi
+  s=$(realpath "$s")
+  if ! plain "$s"; then
+    warn "no $2 sources: whitespace, quotes or backslashes in ${s@Q}"
+    return
+  fi
+  # In a checkout, quilt keeps its state next to src/ (core/<name>/.pc).
+  local top=${s%/*}
+  if [ -f "$top/debian/patches/series" ] &&
+     ! diff -q <(sed '/^#/d;/^$/d' "$top/debian/patches/series") \
+               "$top/.pc/applied-patches" >/dev/null 2>&1; then
+    warn "quilt patches not applied in $top (make -C core/$2 patch): line numbers will not match"
+  fi
+  echo "$s"
+}
+
+src=
+wine_src=
+# NAME=value from the config file (no quotes, no shell expansion).
+conf_var() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1; }
+
+find_src() {
+  src=$(find_tree "${CDEX_SRC:-$(conf_var CDEX_SRC)}" cdex)
+  wine_src=$(find_tree "${WINE_SRC:-$(conf_var WINE_SRC)}" wine)
+}
+
+# Set settings to the gdb commands: no pager, source paths. Paths that are
+# not plain are left out, so no file name can add a command.
+settings=()
+gdb_settings() {
+  settings=(
+    "set pagination off"
+    "set confirm off"
+    "set target-wide-charset UTF-16"
+    # Read files locally: the winedbg proxy has no file transfer.
+    "set sysroot /"
+    # Step into calls through import thunks, which have no line info.
+    "set step-mode on"
+  )
+  local d
+  if [ -n "$src" ]; then
+    for d in "$src"/*/; do
+      d=${d%/}
+      if plain "$d"; then
+        settings+=("set substitute-path /${d##*/} $d")
+      else
+        warn "no source listing for ${d@Q}: whitespace, quotes or backslashes in the path"
+      fi
+    done
+  fi
+  # Wine is built in core/wine/.wine-build/build32 and its DWARF names the
+  # sources relative to that directory.
+  [ -z "$wine_src" ] || settings+=("set substitute-path ../../src $wine_src")
+}
+
+# gdb init file: the settings, hook-kill and cdex-help. It stays in $CACHE
+# for gdb in an IDE. gdb treats the winedbg proxy as an attached target, so
+# "quit" detaches and the program keeps running.
+write_gdbinit() {
+  mkdir -p "$CACHE"
+  gdb_settings
+  {
+    printf '%s\n' "${settings[@]}"
+    cat <<'EOF'
+# winedbg ends the program on "kill". IDEs send it when the debug session
+# stops; detach.
+define hook-kill
+  detach
+end
+define cdex-help
+  echo break FUNC, break FILE:LINE   breakpoint (stdcall: break 'wWinMain@16')\n
+  echo c, Ctrl-C                     continue, stop the program\n
+  echo bt, frame N, list             backtrace, select a frame, its source\n
+  echo n, s, finish                  next line, step into, return to the caller\n
+  echo info args, info locals, p X   variables\n
+  echo detach, quit                  leave gdb, the program keeps running\n
+end
+EOF
+  } >"$GDBINIT.$$"
+  mv "$GDBINIT.$$" "$GDBINIT"
+}
+
+# Start winedbg --gdb for $target on port $1 (0: any free), set port and
+# proxy. setsid keeps the terminal's Ctrl-C for gdb. winedbg's output goes
+# through a process substitution, not a pipe: a launched program inherits
+# it, and $proxy has to end with winedbg, not with the program.
+# A given port is locked for the life of this script, so that release_proxy
+# never reaches the proxy of another cdex-debug. Ports are shared by all
+# users, so the lock is in /run/lock. With port 0 the kernel picks a port
+# that no other socket is bound to.
+proxy=
+port=
+start_proxy() {
+  if [ "$1" != 0 ]; then
+    local d=/run/lock
+    [ -w "$d" ] || { d=$CACHE; mkdir -p "$d"; }
+    take_lock "$d/cdex-debug-port-$1" || die "port $1 is in use by another cdex-debug"
+  fi
+  coproc PROXY {
+    trap '' INT
+    drop_lock
+    exec setsid winedbg --gdb --no-start --port "$1" "${target[@]}" </dev/null \
+      > >(while IFS= read -r l; do
+            case $l in
+              "target remote localhost:"*) l=${l#*:}; echo "${l//[!0-9]/}" ;;
+              # WSAEACCES or WSAEADDRINUSE: another socket has the port.
+              "Cannot listen on port "*": error 10013"* | \
+              "Cannot listen on port "*": error 10048"*) echo busy ;;
+              *) echo "$l" >&2 || true ;;
+            esac
+          done) 2>&1
+  }
+  proxy=$PROXY_PID
+  if [ -z "${PROXY[0]:-}" ] || ! read -r port <&"${PROXY[0]}"; then
+    die "winedbg --gdb did not start"
+  fi
+  if [ "$port" = busy ]; then
+    port=
+    die "port $1 is in use"
+  fi
+}
+
+# A proxy still waiting for gdb (Ctrl-C in serve, gdb did not connect): a
+# connection that sends "D" makes it detach from a process it attached to,
+# "k" ends a program it launched.
+release_proxy() {
+  [ -n "$port" ] && [ -n "${PROXY_PID:-}" ] || return 0
+  {
+    exec 3<>"/dev/tcp/127.0.0.1/$port" || return 0
+    if [[ ${target[0]} == 0x* ]]; then
+      printf '%s' "\$D#44" >&3
+    else
+      printf '%s' "\$k#6b" >&3
+    fi
+    read -r -t 10 -d '' -u 3 _
+    exec 3>&-
+  } 2>/dev/null || true
+}
+
+run_gdb() { gdb -q -x "$GDBINIT" -ex "target remote localhost:$port" "$@"; }
+
+# --- Commands ----------------------------------------------------------------
+
+cmd_ps() {
+  info_proc | sed -e '/^=/d' -e 's/^ pid .*/ wpid       threads  executable/' \
+    -e 's/^ \([0-9a-f]\{8\}\) / 0x\1 /'
+}
+
+cmd_gdb() {
+  [ $# -ge 1 ] || die "gdb: target missing"
+  find_src
+  resolve_target "$@"
+  write_gdbinit
+  start_proxy 0
+  run_gdb -ex cdex-help
+}
+
+cmd_serve() {
+  local p=2345
+  if [ "${1:-}" = --port ]; then
+    [[ ${2:-} =~ ^[0-9]{1,9}$ ]] && p=$((10#$2)) && [ "$p" -ge 1024 ] && [ "$p" -le 65535 ] ||
+      die "serve: --port needs a number from 1024 to 65535"
+    shift 2
+  fi
+  [ $# -ge 1 ] || die "serve: target missing"
+  find_src
+  resolve_target "$@"
+  write_gdbinit
+  start_proxy "$p"
+  cat <<EOF
+cdex-debug: serving ${target[*]} until the debugger detaches (Ctrl-C to cancel)
+cdex-debug: gdb -x $GDBINIT -ex 'target remote localhost:$port'
+cdex-debug: VS Code: /usr/share/cdex-debug/vscode/
+EOF
+  wait "$proxy" || true
+}
+
+cmd_menu() {
+  gui=1
+  local rc=0 picked
+  picked=$(procs | grep -viP '\t(start|winedbg)\.exe$' | tr '\t' '\n' |
+    yad --list --title="Debugger: attach to a process" --width=420 --height=520 \
+      --column=wpid --column=Process --print-column=1 --separator= \
+      --button="Launch program...:2" --button=Cancel:1 --button=Attach:0) || rc=$?
+  case $rc in
+    0) [ -n "$picked" ] || exit 0 ;;
+    2) picked=$(yad --file --title="Debugger: program to launch" --width=700 --height=500 \
+         --filename="$WINEPREFIX/drive_c/" --file-filter="Programs | *.exe *.EXE") || exit 0 ;;
+    *) exit 0 ;;
+  esac
+  # Wine programs set the terminal title: keep ours. On failure keep the
+  # window open to show the error.
+  # shellcheck disable=SC2016
+  exec xterm -T "cdex-debug gdb $picked" -xrm 'XTerm*allowTitleOps: false' \
+    -geometry 120x40 -fa Monospace -fs 11 -e bash -c \
+    '"$0" gdb "$1" || read -rp "Press Enter to close"' "$0" "$picked"
+}
+
+cmd_winedbg() {
+  [ $# -ge 1 ] || die "winedbg: target missing"
+  find_src
+  resolve_target "$@"
+  winedbg_src "${target[@]}"
+}
+
+# winedbg with the source trees as its source search path.
+winedbg_src() {
+  WINEDBG_SOURCE_PATH="$src${src:+${wine_src:+;}}$wine_src" winedbg "$@"
+}
+
+cmd_bt() {
+  [ $# -eq 1 ] || die "bt: expected one wpid or name"
+  find_src
+  resolve_wpid "$1" || die "no such process: $1"
+  target=("$wpid")
+  write_gdbinit
+  start_proxy 0
+  run_gdb -batch -ex "thread apply all bt" -ex detach </dev/null
+}
+
+saved_key=
+saved_val=
+saved_had=0
+reg_get() {
+  local out
+  out=$(drop_lock; wine reg query "$1" /v "$2" 2>/dev/null) || return 1
+  tr -d '\r' <<<"$out" | sed -n "s/^    $2    REG_[A-Z_]*    //p"
+}
+reg_set() { (drop_lock; exec wine reg add "$1" /v "$2" /d "$3" /f "${@:4}") >/dev/null; }
+reg_del() { (drop_lock; exec wine reg delete "$1" /v "$2" /f "${@:3}") >/dev/null 2>&1 || true; }
+
+trace_restore() {
+  [ -n "$saved_key" ] || return 0
+  if [ "$saved_had" = 1 ]; then
+    reg_set "$WINE_DEBUG_KEY" "$saved_key" "$saved_val"
+  else
+    reg_del "$WINE_DEBUG_KEY" "$saved_key"
+  fi
+  echo "cdex-debug: restored $WINE_DEBUG_KEY\\$saved_key" >&2
+  saved_key=
+}
+
+cmd_trace() {
+  [ $# -ge 2 ] || die "trace: preset and program required"
+  local preset=$1 channels key="" val=""
+  shift
+  case $preset in
+    relay) channels=+relay key=RelayExclude
+           val=${CDEX_TRACE_EXCLUDE-ntdll.*;kernelbase.*;kernel32.*;win32u.*} ;;
+    snoop) channels=+snoop key=SnoopExclude val=${CDEX_TRACE_EXCLUDE-} ;;
+    seh)   channels=+seh,+loaddll,+module ;;
+    win)   channels=+win,+msg ;;
+    *) die "trace: unknown preset $preset (relay, snoop, seh, win)" ;;
+  esac
+  local log
+  log=$CACHE/trace-$preset-$(date +%Y%m%d-%H%M%S)-$$.log
+  mkdir -p "$CACHE"
+  resolve_prog "$1"
+  shift
+  if [ -n "$key" ]; then
+    # The registry value is per user, and so is the lock.
+    local d=$CACHE
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -O "$XDG_RUNTIME_DIR" ]; then
+      d=$XDG_RUNTIME_DIR
+    fi
+    take_lock "$d/cdex-debug-$key" || die "another cdex-debug trace $preset is running"
+    if saved_val=$(reg_get "$WINE_DEBUG_KEY" "$key"); then saved_had=1; fi
+    saved_key=$key
+    reg_set "$WINE_DEBUG_KEY" "$key" "$val"
+  fi
+  echo "cdex-debug: trace log: $log" >&2
+  local rc=0
+  (
+    drop_lock
+    WINEDEBUG="${WINEDEBUG:+$WINEDEBUG,}+timestamp,+pid,+tid,$channels" \
+      exec wine "$prog" "$@" 2>"$log"
+  ) || rc=$?
+  echo "cdex-debug: trace log: $log ($(du -h "$log" | cut -f1))" >&2
+  return "$rc"
+}
+
+# The directory crash.cmd writes to, as a unix path.
+crash_dir=
+find_crash_dir() {
+  crash_dir=$(wine cmd /c 'echo %LOCALAPPDATA%\CDEX\crashes' | tr -d '\r')
+  crash_dir=$(winepath -u "$crash_dir")
+}
+
+# Crash reports, newest first (file names are ours: crash-<pid>-<n>.txt).
+# shellcheck disable=SC2012
+crash_reports() { ls -t "$crash_dir"/*.txt 2>/dev/null || true; }
+
+crash_file() {  # crash id, file name or path -> path; latest if empty
+  local f=${1:-}
+  if [ -z "$f" ]; then
+    f=$(crash_reports | head -1)
+    [ -n "$f" ] || die "no crashes in $crash_dir"
+  elif [ ! -e "$f" ]; then
+    f=$crash_dir/$f
+  fi
+  case $f in *.txt | *.mdmp) f=${f%.*} ;; esac
+  f=$f.$2
+  [ -e "$f" ] || die "no such crash file: $f"
+  echo "$f"
+}
+
+# Directories of the non-system modules of a minidump, as Z:\ paths in the
+# session prefix, ';'-separated (MINIDUMP_MODULE_LIST, stream type 4).
+dump_module_dirs() {
+  local dirs
+  mapfile -t dirs < <(python3 - "$1" <<'EOF' | grep -vi '^c:[\]windows[\]' | sort -u
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+n, rva = struct.unpack_from("<II", d, 8)
+for i in range(n):
+    kind, _, off = struct.unpack_from("<III", d, rva + 12 * i)
+    for j in range(struct.unpack_from("<I", d, off)[0] if kind == 4 else 0):
+        name = struct.unpack_from("<I", d, off + 4 + 108 * j + 20)[0]
+        size = struct.unpack_from("<I", d, name)[0]
+        print(d[name + 4:name + 4 + size].decode("utf-16-le").rsplit("\\", 1)[0])
+EOF
+  )
+  [ ${#dirs[@]} -gt 0 ] || return 0
+  winepath -u "${dirs[@]}" 2>/dev/null | sed 's|/$||; s|/|\\|g; s|^|Z:|' | paste -sd';'
+}
+
+cmd_crash() {
+  local v f
+  case ${1:-} in
+    enable)
+      find_crash_dir
+      # Wine fills in the pid and the event handle (%ld %ld), which fit in
+      # only once: both branches take them from a variable. If the package
+      # is removed, the value stays and runs the handler Wine has by default.
+      for v in 32 64; do
+        reg_set "$AEDEBUG" Debugger "cmd /v:on /c set a=%ld %ld& if exist $CRASH_CMD ($CRASH_CMD !a!) else winedbg --auto !a!" "/reg:$v"
+        reg_set "$AEDEBUG" Auto 1 "/reg:$v"
+      done
+      echo "crash handler enabled; reports go to $crash_dir"
+      ;;
+    disable)
+      # Without the values Wine runs its own handler.
+      for v in 32 64; do
+        reg_del "$AEDEBUG" Debugger "/reg:$v"
+        reg_del "$AEDEBUG" Auto "/reg:$v"
+      done
+      echo "crash handler disabled"
+      ;;
+    list)
+      find_crash_dir
+      crash_reports | while read -r f; do
+        printf '%s  %s  %s\n' "$(basename "$f" .txt)" \
+          "$(date -r "$f" '+%F %T')" \
+          "$(grep -m1 -o 'Unhandled exception: .*' "$f" || echo '?')" 2>/dev/null || break
+      done
+      ;;
+    show)
+      find_crash_dir
+      f=$(crash_file "${2:-}" txt)
+      cat "$f"
+      ;;
+    replay)
+      [ $# -eq 2 ] || die "crash replay: id or .mdmp file required"
+      find_crash_dir
+      f=$(crash_file "$2" mdmp)
+      # dbghelp looks for the modules at their paths in the dump, which exist
+      # only in the session prefix: give it their directories.
+      export _NT_SYMBOL_PATH="${_NT_SYMBOL_PATH-$(dump_module_dirs "$f")}"
+      # A 64-bit winedbg cannot open i386 dumps: use a win32 prefix, created
+      # on first use.
+      export WINEPREFIX="$HOME/.local/share/cdex-debug/wine32" WINEARCH=win32
+      if [ ! -e "$WINEPREFIX/.cdex-debug" ]; then
+        echo "cdex-debug: creating $WINEPREFIX (once, about 170 MB)" >&2
+        rm -rf "$WINEPREFIX"
+        mkdir -p "$WINEPREFIX"
+        WINEDEBUG=-all wineboot -i || die "could not create $WINEPREFIX"
+        touch "$WINEPREFIX/.cdex-debug"
+      fi
+      find_src
+      winedbg_src "$(winepath -w "$f")"
+      ;;
+    *) die "crash: enable, disable, list, show [id] or replay <id|mdmp>" ;;
+  esac
+}
+
+# Unix pid of a Wine process of ours in $WINEPREFIX by its Windows exe name
+# (argv[0] is its path).
+unix_pid_by_name() {
+  local name=${1,,} p exe pfx hits=()
+  name=${name%.exe}.exe
+  for p in /proc/[0-9]*; do
+    [ -O "$p" ] || continue
+    exe=$(tr '\0' '\n' 2>/dev/null <"$p/cmdline" | head -1) || continue
+    [[ ${exe,,} == *\\"$name" ]] || continue
+    pfx=$(tr '\0' '\n' 2>/dev/null <"$p/environ" | sed -n 's/^WINEPREFIX=//p')
+    [ "${pfx:-$HOME/.wine}" = "$WINEPREFIX" ] || continue
+    hits+=("${p#/proc/}")
+  done
+  [ ${#hits[@]} -gt 0 ] || die "no Wine process $1"
+  [ ${#hits[@]} -eq 1 ] || die "several processes named $1, pass a unix pid: ${hits[*]}"
+  echo "${hits[0]}"
+}
+
+cmd_unix() {
+  [ $# -eq 1 ] || die "unix: expected one pid, wpid or name"
+  local pid=$1
+  case $pid in
+    0[xX]*)
+      local name
+      [[ $pid =~ ^0[xX][0-9a-fA-F]+$ ]] || die "$pid: not a wpid"
+      name=$(wpid_name "$pid")
+      [ -n "$name" ] || die "no process with wpid $pid"
+      pid=$(unix_pid_by_name "$name") ;;
+    "" | *[!0-9]*) pid=$(unix_pid_by_name "$pid") ;;
+  esac
+  # Attaching to a process that is not our child needs root if ptrace_scope >= 1.
+  local sudo=()
+  if [ "$(id -u)" != 0 ] && [ "$(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo 0)" != 0 ]; then
+    sudo=(sudo)
+  fi
+  find_src
+  # gdb may run as root: nothing from $HOME is executed, the settings are
+  # arguments.
+  gdb_settings
+  local args=() c
+  for c in "${settings[@]}"; do args+=(-ex "$c"); done
+  "${sudo[@]}" gdb -nx "${args[@]}" -p "$pid" -x "$UNIX_LIBS"
+}
+
+case ${1:-} in
+  ps | gdb | serve | menu | winedbg | bt | trace | crash | unix) cmd=$1; shift; "cmd_$cmd" "$@" ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

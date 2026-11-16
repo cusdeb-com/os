@@ -58,6 +58,17 @@ Description: CDEX debug symbols
  This package contains the DWARF debug symbols of the CDEX binaries, for use
  with gdb and winedbg.
 
+Package: cdex-debug
+Section: devel
+Architecture: all
+Depends: cdex-base (>= ${source:Version}), gdb, wine (>= 11.19.0-3cd), ${misc:Depends}
+Recommends: cdex-dbg
+Suggests: sudo, wine-dbg
+Description: Developer debugging tool for CDEX and Wine
+ Starts or attaches gdb and winedbg to Windows programs in a CDEX
+ session, with source paths set. It also serves the gdb proxy for IDEs,
+ traces Wine debug channels and collects crash reports.
+
 Package: mspaint
 Architecture: amd64
 Depends: cdex-base, ${misc:Depends}

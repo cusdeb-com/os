@@ -1,0 +1,5 @@
+debug/cdex-debug usr/bin
+debug/crash.cmd usr/share/cdex-debug
+debug/unix-libs.py usr/share/cdex-debug
+debug/vscode/launch.json usr/share/cdex-debug/vscode
+debug/vscode/tasks.json usr/share/cdex-debug/vscode

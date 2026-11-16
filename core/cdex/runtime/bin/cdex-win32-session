@@ -9,14 +9,6 @@ export XCURSOR_THEME="Adwaita"
 export XCURSOR_SIZE=16
 export WINEDEBUG="${WINEDEBUG:--all}"
 
-# Session-wide Wine overrides: no Mono download (mscoree) and no Linux desktop
-# icons from wineboot (winemenubuilder); only CusDeb shortcuts should remain.
-# The builtin explorer.exe must stay enabled: win32u auto-spawns it as the
-# desktop/driver host, and without it no Wine window can be created at all.
-# It is prevented from stealing the shell role by a Wine patch instead
-# (set_shell_window is only honoured for shell-enabled named desktops).
-export WINEDLLOVERRIDES="mscoree=d;winemenubuilder.exe=d"
-
 REACTOS_SOURCE_DIR="/usr/share/cusdeb/cdex"
 REACTOS_PREFIX="$HOME/.wine"
 REACTOS_DRIVE_DIR="$REACTOS_PREFIX/drive_c/reactos"
@@ -26,11 +18,11 @@ DPI_CHOICE_FILE="$REACTOS_PREFIX/drive_c/cusdeb/dpi"
 # LogPixels as last written by ensure_display_dpi.
 APPLIED_DPI_FILE="$REACTOS_PREFIX/.cusdeb-applied-dpi"
 
-# The native ReactOS DLL overrides are scoped to the 32-bit shell processes:
-# a global export would make 64-bit Wine processes (wineboot, services, ...)
-# try to load the 32-bit native DLLs from system32 and abort. mscoree and
-# winemenubuilder.exe are disabled session-wide via WINEDLLOVERRIDES above.
-REACTOS_DLL_OVERRIDES="desk.cpl=n;shell32=n,b;shlwapi=n,b;browseui=n,b;rshell=n,b;shdocvw=n,b;version=n,b;comctl32=b;uxtheme=b"
+# CDEX_DLL_OVERRIDES apply to the whole session, REACTOS_DLL_OVERRIDES are
+# added for the shell processes only.
+# shellcheck source=../config/wine/dll-overrides.sh
+. "$REACTOS_SOURCE_DIR/dll-overrides.sh"
+export WINEDLLOVERRIDES="$CDEX_DLL_OVERRIDES"
 
 # Keep taskbar bridge state/control in the per-user runtime directory so
 # multiple users do not collide on the sticky /tmp shared files.

@@ -3,6 +3,12 @@ cdex (0.0.18-1cd) trixie; urgency=medium
   * Makefile, debian/control: build with separate DWARF symbols and PE
     build-ids, ship them in the new cdex-dbg package under
     /usr/lib/debug/.build-id, and add a patch target.
+  * debug/, debian/control: add the cdex-debug developer tool and package.
+  * runtime/config/wine/dll-overrides.sh, runtime/bin/cdex-win32-session:
+    keep the DLL overrides of the session in a file of their own, which
+    cdex-debug reads as well.
+  * runtime/bin/create-cusdeb-shortcuts.js, runtime/bin/cdex-taskbar-bridge:
+    add a Start menu Debugger entry while cdex-debug is installed.
 
  -- Nsenixx <sluppystr@gmail.com>  Mon, 16 Nov 2026 10:46:27 +0300
 

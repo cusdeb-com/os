@@ -1,0 +1,30 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "cdex-debug serve",
+      "type": "process",
+      "command": "cdex-debug",
+      "args": ["serve", "--port", "2345", "${input:target}"],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "cdex-debug",
+        // Only the background patterns are used; "(?!)" never matches.
+        "pattern": { "regexp": "(?!)", "file": 1, "location": 2, "message": 3 },
+        "background": {
+          "activeBegin": true,
+          "beginsPattern": "^cdex-debug: serving ",
+          "endsPattern": "^cdex-debug: gdb .*target remote localhost:\\d+"
+        }
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "target",
+      "type": "promptString",
+      "description": "wpid, running process name, or program to launch",
+      "default": "winmine"
+    }
+  ]
+}

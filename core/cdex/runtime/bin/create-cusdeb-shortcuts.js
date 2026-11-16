@@ -78,6 +78,14 @@ var programsEntries = [
   ["Games\\Spider Solitaire", "C:\\reactos\\spider.exe", "", "C:\\reactos", "Spider Solitaire", ""]
 ];
 
+// Debugger entry (cdex-debug menu), only while cdex-debug is installed.
+var debuggerEntry = ["Administrative Tools\\Debugger", "C:\\windows\\system32\\cmd.exe", "/c echo debugger > C:\\cusdeb\\launch-request", "C:\\windows\\system32", "Debugger (gdb)", "C:\\windows\\system32\\shell32.dll,22"];
+if (fso.FileExists("Z:\\usr\\bin\\cdex-debug")) {
+  programsEntries.push(debuggerEntry);
+} else {
+  removeShortcuts(programs, [debuggerEntry[0]]);
+}
+
 removeShortcuts(desktop, desktopEntriesToRemove);
 createShortcuts(desktop, desktopEntries);
 createShortcuts(programs, programsEntries);

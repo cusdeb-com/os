@@ -603,13 +603,15 @@ LINUX_LAUNCHERS = {
     "reboot": ["/usr/bin/cdex-shutdown-helper", "reboot"],
     # The session ends when Openbox exits.
     "logout": ["openbox", "--exit"],
+    # Start menu entry of the optional cdex-debug package.
+    "debugger": ["/usr/bin/cdex-debug", "menu"],
 }
 
 
 def launch_linux_app(name):
     command = LINUX_LAUNCHERS.get(name)
-    if not command:
-        print(f"taskbar bridge: unknown launcher {name!r}", flush=True)
+    if not command or not shutil.which(command[0]):
+        print(f"taskbar bridge: unknown or missing launcher {name!r}", flush=True)
         return
     home = os.path.expanduser("~")
     env = os.environ.copy()

@@ -9,6 +9,7 @@
 /debian/winmine
 /debian/cdex-base
 /debian/cdex-dbg
+/debian/cdex-debug
 /debian/debhelper-build-stamp
 /debian/*.debhelper.log
 /debian/*.substvars
