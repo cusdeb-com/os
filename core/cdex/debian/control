@@ -50,6 +50,14 @@ Description: CDEX, a Windows-like desktop environment (base)
  experience. It is built on Win32 and uses the PE binary format, but is
  designed to run on Unix-like operating systems.
 
+Package: cdex-dbg
+Section: debug
+Architecture: amd64
+Depends: cdex-base (= ${binary:Version}), ${misc:Depends}
+Description: CDEX debug symbols
+ This package contains the DWARF debug symbols of the CDEX binaries, for use
+ with gdb and winedbg.
+
 Package: mspaint
 Architecture: amd64
 Depends: cdex-base, ${misc:Depends}

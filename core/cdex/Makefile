@@ -29,6 +29,7 @@ CDEX_DIR := $(DESTDIR)/usr/share/cusdeb/cdex
 BIN_DIR := $(DESTDIR)/usr/bin
 FONT_DIR := $(DESTDIR)/usr/share/fonts/truetype/cusdeb-ubuntu
 DOC_DIR := $(DESTDIR)/usr/share/doc/cdex-base/ubuntu-font
+BUILD_ID_DIR := $(DESTDIR)/usr/lib/debug/.build-id
 
 # Container build settings
 DOCKER ?= docker
@@ -49,6 +50,8 @@ $(if $(strip $(DPI_STEPS)),,$(error dpi-steps is missing or empty))
 export ROS_ARCH := i386
 export CFLAGS := $(CFLAGS) -Wno-error=format-security
 export CXXFLAGS := $(CXXFLAGS) -Wno-error=format-security
+# Via LDFLAGS: gcc.cmake overwrites CMAKE_*_LINKER_FLAGS.
+export LDFLAGS := $(LDFLAGS) -Wl,--build-id
 
 CDEX_TARGETS := \
 	explorer \
@@ -150,7 +153,7 @@ CDEX_ARTIFACTS := \
 	url.dll \
 	mizu.msstyles
 
-.PHONY: all build clean image shell unpatch ensure-image
+.PHONY: all build clean image shell patch unpatch ensure-image
 .PHONY: build-in-container install-in-container cdex-build regen-artwork
 
 # Public developer interface
@@ -187,6 +190,14 @@ shell: ensure-image
 		--workdir /workspace \
 		"$(BUILD_IMAGE)" /bin/bash
 
+patch: ensure-image
+	$(DOCKER) run --rm \
+		--mount "type=bind,src=$(REPO_DIR),dst=/workspace" \
+		--user "$$(id -u):$$(id -g)" \
+		--workdir /workspace \
+		"$(BUILD_IMAGE)" \
+		sh -c 'quilt --quiltrc .quiltrc push -a || [ $$? -eq 2 ]'
+
 unpatch: ensure-image
 	$(DOCKER) run --rm \
 		--mount "type=bind,src=$(REPO_DIR),dst=/workspace" \
@@ -209,6 +220,7 @@ cdex-build:
 		-DARCH:STRING=i386 \
 		-DCDEX_ARTWORK_DIR:PATH="$(REPO_DIR)/artwork" \
 		-DCDEX_DPI_STEPS:STRING="96 $(DPI_STEPS)" \
+		-DSEPARATE_DBG:BOOL=TRUE \
 		-DCMAKE_CXX_STANDARD_LIBRARIES:STRING="-lgcc -lgcc_eh"
 	@echo "=== Building CDEX components ==="
 	ninja -C "$(OUT_DIR)" host-tools $(CDEX_TARGETS)
@@ -257,7 +269,12 @@ regen-artwork:
 install-in-container:
 	@echo "=== Installing CDEX components ==="
 	install -d "$(CDEX_DIR)"
-	for artifact in $(CDEX_ARTIFACTS); do \
+# Each artifact is installed with its debug file. gdb looks up build-ids in
+# objdump byte order, Wine dbghelp in GUID byte order (guid_link; same sed in
+# core/wine/tools/install-debug-symbols.sh). Debug files get the image's
+# .eh_frame contents: dbghelp crashes on the NOBITS .eh_frame in symbols/,
+# gdb warns if the section is missing.
+	set -e; for artifact in $(CDEX_ARTIFACTS); do \
 		case "$$artifact" in \
 			explorer.exe)    candidate="$(OUT_DIR)/base/shell/explorer/explorer.exe" ;; \
 			filebrowser.exe) candidate="$(OUT_DIR)/base/shell/filebrowser/filebrowser.exe" ;; \
@@ -299,6 +316,24 @@ install-in-container:
 			exit 1; \
 		fi; \
 		install -m 755 "$$candidate" "$(CDEX_DIR)/$$artifact"; \
+		symbols="$(OUT_DIR)/symbols/$$artifact"; \
+		build_id=$$(i686-w64-mingw32-objdump -p "$$candidate" | sed -n 's/.*RSDS signature \([0-9a-f]*\).*/\1/p'); \
+		if [ $${#build_id} -ne 32 ] || [ ! -f "$$symbols" ]; then \
+			echo "Build-id or debug symbols not found: $$artifact" >&2; \
+			exit 1; \
+		fi; \
+		debug_file=$$(echo "$$build_id" | sed 's|^..|&/|').debug; \
+		guid_link=$$(echo "$$build_id" | sed 's|^\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)|\4/\3\2\1\6\5\8\7|').debug; \
+		install -d "$(BUILD_ID_DIR)/$${debug_file%/*}" "$(BUILD_ID_DIR)/$${guid_link%/*}"; \
+		set --; \
+		if i686-w64-mingw32-objdump -h "$$candidate" | grep -q ' \.eh_frame '; then \
+			i686-w64-mingw32-objcopy -O binary -j .eh_frame "$$candidate" "$(OUT_DIR)/eh_frame"; \
+			set -- --set-section-flags .eh_frame=contents,alloc,load,readonly,data \
+				--update-section .eh_frame="$(OUT_DIR)/eh_frame"; \
+		fi; \
+		i686-w64-mingw32-objcopy "$$@" "$$symbols" "$(BUILD_ID_DIR)/$$debug_file"; \
+		chmod 644 "$(BUILD_ID_DIR)/$$debug_file"; \
+		ln -sf "../$$debug_file" "$(BUILD_ID_DIR)/$$guid_link"; \
 	done
 
 	@echo "=== Installing runtime scripts ==="
