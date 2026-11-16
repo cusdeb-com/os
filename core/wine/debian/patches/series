@@ -24,3 +24,4 @@
 0024-winex11-title-icon-size.patch
 0025-winex11-cursor-dpi.patch
 0026-taskmgr-dpi.patch
+0027-winedbg-gdbproxy-loopback-detach.patch

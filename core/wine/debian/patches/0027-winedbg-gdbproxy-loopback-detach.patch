@@ -1,0 +1,438 @@
+Author: CusDeb OS Team
+Description: winedbg: Keep the gdb proxy local and detach when gdb goes away.
+ The gdb proxy listens on all interfaces, so anyone on the network who
+ connects first gets full control of the debuggee. Listen on the loopback
+ interface only.
+ .
+ When the gdb connection is closed without a detach packet, the proxy
+ spins in its main loop and leaves the debuggee stopped at its next debug
+ event, and kills it on a socket error. A reply that cannot be sent fails
+ an assert, which kills the debuggee as well. Treat all of these as a lost
+ connection: stop the debuggee if it runs, restore the bytes gdb replaced
+ with int3 for its breakpoints where the int3 is still in memory, clear
+ the hardware breakpoints and watchpoints, and detach, so the debuggee
+ keeps running. The proxy has no Z0, so it records gdb's single-byte
+ int3 writes.
+ .
+ On detach, the current debug event and the ones still queued are
+ continued before DebugActiveProcessStop, and the threads the proxy
+ suspended are resumed after it, so they raise no event that
+ DebugActiveProcessStop continues on its own. A breakpoint event at an
+ address where gdb wrote an int3 that has been removed again comes from
+ a gdb breakpoint; its thread is rewound to run the restored
+ instruction, not the byte after it. Exceptions other than breakpoints,
+ single steps and the invalid-handle and thread-name exceptions, which
+ handle_exception() also continues, are passed to the debuggee's
+ handlers.
+ .
+ When the proxy cannot open its port or accept the gdb connection, it
+ exits, which kills a debuggee it had attached to. Detach from an
+ attached debuggee first; a launched one still ends with the proxy.
+ Print the port and the error when the port cannot be opened.
+ .
+ Removing a hardware breakpoint that was also set in a thread that has
+ exited dereferences a NULL context and crashes winedbg; skip the
+ registers of such threads. Writes of more than 32 bytes advance the
+ hex input by half a block and store wrong data; advance it by a full
+ block.
+Last-Modified: Mon, 16 Nov 2026 13:14:23 +0300
+
+--- a/src/programs/winedbg/gdbproxy.c
++++ b/src/programs/winedbg/gdbproxy.c
+@@ -40,6 +40,15 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(winedbg);
+ 
++/* an address gdb wrote int3 to for a breakpoint */
++struct gdb_int3
++{
++    struct list entry;
++    char *addr;
++    char orig;      /* the byte the int3 replaced */
++    BOOL removed;   /* the original byte is back in memory */
++};
++
+ struct gdb_xpoint
+ {
+     struct list entry;
+@@ -80,6 +89,8 @@
+     int                         exec_tid; /* tid used in step & continue */
+     int                         other_tid; /* tid to be used in any other operation */
+     struct list                 xpoint_list;
++    struct list                 int3_list;
++    BOOL                        gdb_gone;
+     /* current Win32 trap env */
+     DEBUG_EVENT                 de;
+     DWORD                       de_reply;
+@@ -123,7 +134,8 @@
+     struct dbg_process *process = gdbctx->process;
+     struct backend_cpu *cpu = process->be_cpu;
+ 
+-    if (!cpu->remove_Xpoint(process->handle, process->process_io, ctx, x->type, x->addr, x->value, x->size))
++    /* no context: the thread is gone, and its debug registers with it */
++    if (ctx && !cpu->remove_Xpoint(process->handle, process->process_io, ctx, x->type, x->addr, x->value, x->size))
+         ERR("%04lx:%04lx: Couldn't remove breakpoint at:%p/%x type:%d\n", process->pid, thread ? thread->tid : ~0, x->addr, x->size, x->type);
+ 
+     list_remove(&x->entry);
+@@ -681,14 +693,16 @@
+         fd_set read_fds;
+         struct timeval tv = { 0, 0 };
+ 
++        if (gdbctx->gdb_gone) return FALSE;
+         FD_ZERO( &read_fds );
+         FD_SET( gdbctx->sock, &read_fds );
+ 
+         if (select( 0, &read_fds, NULL, NULL, &tv ) > 0)
+         {
++            /* gdb is gone: stop the debuggee, gdb_remote() detaches it */
+             if (recv(gdbctx->sock, &pkt, 1, 0) != 1) {
+-                ERR("read failed\n");
+-                return FALSE;
++                gdbctx->gdb_gone = TRUE;
++                return TRUE;
+             }
+             if (pkt != '\003') {
+                 ERR("Unexpected break packet %#02x\n", pkt);
+@@ -713,6 +727,7 @@
+ 				if (check_for_interrupt(gdbctx)) {
+ 					if (!DebugBreakProcess(gdbctx->process->handle)) {
+ 						ERR("Failed to break into debuggee\n");
++						if (gdbctx->gdb_gone) gdbctx->de.dwDebugEventCode = 0; /* not stopped */
+ 						break;
+ 					}
+ 					WaitForDebugEvent(&gdbctx->de, INFINITE);
+@@ -720,6 +735,7 @@
+ 					continue;
+ 				} 
+ 			} else {
++				if (gdbctx->gdb_gone) gdbctx->de.dwDebugEventCode = 0; /* not stopped */
+ 				break;
+ 			} 
+ 		}
+@@ -729,19 +745,138 @@
+     }
+ }
+ 
++/* A breakpoint event at an address where gdb wrote an int3 that has been
++ * removed again came from one of gdb's breakpoints: rewind the thread to
++ * run the restored instruction. */
++static void rewind_removed_int3(struct gdb_context *gdbctx)
++{
++    EXCEPTION_RECORD *rec = &gdbctx->de.u.Exception.ExceptionRecord;
++    struct backend_cpu *cpu = gdbctx->process->be_cpu;
++    struct dbg_thread *thread;
++    struct gdb_int3 *x;
++    BOOL removed = FALSE;
++    ADDRESS64 pc;
++    dbg_ctx_t ctx;
++
++    if (gdbctx->de.dwDebugEventCode != EXCEPTION_DEBUG_EVENT ||
++        rec->ExceptionCode != (DWORD)EXCEPTION_BREAKPOINT)
++        return;
++    LIST_FOR_EACH_ENTRY(x, &gdbctx->int3_list, struct gdb_int3, entry)
++        if (x->addr == rec->ExceptionAddress) removed = x->removed;
++    if (!removed || !(thread = dbg_get_thread(gdbctx->process, gdbctx->de.dwThreadId)))
++        return;
++    if (!cpu->get_context(thread->handle, &ctx))
++    {
++        ERR("get_context failed for thread %04lx:%04lx\n", gdbctx->process->pid, thread->tid);
++        return;
++    }
++    if (cpu->get_addr(thread->handle, &ctx, be_cpu_addr_pc, &pc) &&
++        pc.Offset == (ULONG_PTR)rec->ExceptionAddress + 1)
++    {
++        cpu->adjust_pc_for_break(&ctx, TRUE);
++        cpu->set_context(thread->handle, &ctx);
++    }
++}
++
++/* Breakpoints and single steps were gdb's; invalid-handle and thread-name
++ * exceptions are continued, as handle_exception() does; other exceptions go
++ * to the debuggee's handlers. */
++static DWORD detach_reply(const DEBUG_EVENT *de)
++{
++    if (de->dwDebugEventCode != EXCEPTION_DEBUG_EVENT) return DBG_CONTINUE;
++    switch (de->u.Exception.ExceptionRecord.ExceptionCode)
++    {
++    case EXCEPTION_BREAKPOINT:
++    case EXCEPTION_SINGLE_STEP:
++    case EXCEPTION_INVALID_HANDLE:
++    case EXCEPTION_WINE_NAME_THREAD:
++        return DBG_CONTINUE;
++    }
++    return DBG_EXCEPTION_NOT_HANDLED;
++}
++
+ static void detach_debuggee(struct gdb_context* gdbctx, BOOL kill)
+ {
+-    handle_step_or_continue(gdbctx, -1, FALSE, -1);
++    int count;
+ 
+-    if (gdbctx->de.dwDebugEventCode)
+-        ContinueDebugEvent(gdbctx->de.dwProcessId, gdbctx->de.dwThreadId, DBG_CONTINUE);
++    if (!gdbctx->process) return;
++    if (kill)
++    {
++        handle_step_or_continue(gdbctx, -1, FALSE, -1);
++        if (gdbctx->de.dwDebugEventCode)
++            ContinueDebugEvent(gdbctx->de.dwProcessId, gdbctx->de.dwThreadId, DBG_CONTINUE);
++        dbg_del_process(gdbctx->process);
++        gdbctx->process = NULL;
++        return;
++    }
+ 
+-    if (!kill)
+-        DebugActiveProcessStop(gdbctx->process->pid);
++    if (gdbctx->de.dwDebugEventCode)
++    {
++        rewind_removed_int3(gdbctx);
++        ContinueDebugEvent(gdbctx->de.dwProcessId, gdbctx->de.dwThreadId, detach_reply(&gdbctx->de));
++    }
++    /* Events queued while the debuggee was stopped, at most one per thread,
++     * get the same treatment. The threads the proxy suspended are resumed
++     * only after DebugActiveProcessStop, so they raise no events that it
++     * would continue without a choice; a thread created by a drained event
++     * is not suspended. */
++    count = list_count(&gdbctx->process->threads);
++    while (gdbctx->process && count-- > 0 && WaitForDebugEvent(&gdbctx->de, 0))
++    {
++        if (gdbctx->de.dwDebugEventCode == EXCEPTION_DEBUG_EVENT)
++            rewind_removed_int3(gdbctx);
++        else
++            handle_debug_event(gdbctx, FALSE);
++        ContinueDebugEvent(gdbctx->de.dwProcessId, gdbctx->de.dwThreadId, detach_reply(&gdbctx->de));
++    }
++    if (!gdbctx->process) return;
++    DebugActiveProcessStop(gdbctx->process->pid);
++    handle_step_or_continue(gdbctx, -1, FALSE, -1);
+     dbg_del_process(gdbctx->process);
+     gdbctx->process = NULL;
+ }
+ 
++/* gdb went away without detaching: remove its breakpoints and detach */
++static void gdb_lost(struct gdb_context *gdbctx)
++{
++    struct dbg_process *process = gdbctx->process;
++    struct gdb_xpoint *xp, *xp_next;
++    struct gdb_int3 *x;
++    struct dbg_thread *thread;
++    dbg_ctx_t ctx;
++    SIZE_T w;
++    char byte;
++
++    if (!process) return;
++    /* only where the int3 is still there: the memory may have been reused */
++    LIST_FOR_EACH_ENTRY(x, &gdbctx->int3_list, struct gdb_int3, entry)
++    {
++        if (x->removed) continue;
++        if (process->process_io->read(process->handle, x->addr, &byte, 1, &w) && w == 1 &&
++            byte == (char)0xcc)
++            process->process_io->write(process->handle, x->addr, &x->orig, 1, &w);
++        x->removed = TRUE;
++    }
++    /* thread contexts are only safe to change while the debuggee is stopped */
++    if (gdbctx->de.dwDebugEventCode && !list_empty(&gdbctx->xpoint_list))
++    {
++        LIST_FOR_EACH_ENTRY(thread, &process->threads, struct dbg_thread, entry)
++        {
++            if (!process->be_cpu->get_context(thread->handle, &ctx))
++            {
++                ERR("get_context failed for thread %04lx:%04lx\n", process->pid, thread->tid);
++                continue;
++            }
++            LIST_FOR_EACH_ENTRY_SAFE(xp, xp_next, &gdbctx->xpoint_list, struct gdb_xpoint, entry)
++                if ((DWORD)xp->tid == thread->tid) gdbctx_delete_xpoint(gdbctx, thread, &ctx, xp);
++            process->be_cpu->set_context(thread->handle, &ctx);
++        }
++    }
++    LIST_FOR_EACH_ENTRY_SAFE(xp, xp_next, &gdbctx->xpoint_list, struct gdb_xpoint, entry)
++        gdbctx_delete_xpoint(gdbctx, NULL, NULL, xp);
++    detach_debuggee(gdbctx, FALSE);
++}
++
+ static void get_process_info(struct gdb_context* gdbctx, char* buffer, size_t len)
+ {
+     DWORD status;
+@@ -1368,6 +1503,34 @@
+     return packet_done;
+ }
+ 
++/* gdb inserts breakpoints by writing int3: after a successful write of len
++ * (> 0) bytes at addr, remember the byte a single int3 replaced (orig) and
++ * which known addresses hold an int3 */
++static void track_int3(struct gdb_context *gdbctx, char *addr, const char *hex,
++                       unsigned int len, char orig)
++{
++    struct gdb_int3 *x;
++    char byte;
++
++    LIST_FOR_EACH_ENTRY(x, &gdbctx->int3_list, struct gdb_int3, entry)
++    {
++        if (x->addr < addr || x->addr >= addr + len) continue;
++        hex_from(&byte, hex + 2 * (x->addr - addr), 1);
++        x->removed = byte != (char)0xcc;
++        if (len != 1) continue;
++        if (!x->removed && orig != (char)0xcc) x->orig = orig;
++        return;
++    }
++    if (len != 1) return;
++    hex_from(&byte, hex, 1);
++    if (byte != (char)0xcc || orig == (char)0xcc || !(x = malloc(sizeof(*x))))
++        return;
++    x->addr = addr;
++    x->orig = orig;
++    x->removed = FALSE;
++    list_add_head(&gdbctx->int3_list, &x->entry);
++}
++
+ static enum packet_return packet_write_memory(struct gdb_context* gdbctx)
+ {
+     char*               addr;
+@@ -1375,6 +1538,10 @@
+     char*               ptr;
+     char                buffer[32];
+     SIZE_T              w;
++    char*               start;
++    const char*         hex;
++    unsigned int        total;
++    char                orig = (char)0xcc;
+ 
+     ptr = memchr(gdbctx->in_packet, ':', gdbctx->in_packet_len);
+     if (ptr == NULL)
+@@ -1396,6 +1563,11 @@
+         return packet_error;
+     }
+     TRACE("Write %u bytes at %p\n", len, addr);
++    start = addr;
++    hex = ptr;
++    total = len;
++    if (len == 1 && (!gdbctx->process->process_io->read(gdbctx->process->handle, addr, &orig, 1, &w) || w != 1))
++        orig = (char)0xcc;
+     while (len > 0)
+     {
+         blk_len = min(sizeof(buffer), len);
+@@ -1405,8 +1577,9 @@
+             break;
+         addr += blk_len;
+         len -= blk_len;
+-        ptr += blk_len;
++        ptr += 2 * blk_len;
+     }
++    if (!len && total) track_int3(gdbctx, start, hex, total, orig);
+     return packet_ok; /* FIXME: error while writing ? */
+ }
+ 
+@@ -2310,7 +2483,7 @@
+         }
+     }
+ 
+-    while ((ret & packet_last_f) == 0 &&
++    while ((ret & packet_last_f) == 0 && !gdbctx->gdb_gone &&
+            (ptr = memchr(gdbctx->in_buf, '$', gdbctx->in_len)) &&
+            (sum = memchr(ptr, '#', end - ptr)) &&
+            (end - sum >= 3) && sscanf(sum, "#%02x", &cksum) == 1)
+@@ -2347,8 +2520,11 @@
+             }
+ 
+             TRACE("Reply: %s\n", debugstr_an((char *)gdbctx->out_buf.base, gdbctx->out_buf.len));
+-            i = send(gdbctx->sock, (char *)gdbctx->out_buf.base, gdbctx->out_buf.len, 0);
+-            assert(i == gdbctx->out_buf.len);
++            if (!gdbctx->gdb_gone)
++            {
++                i = send(gdbctx->sock, (char *)gdbctx->out_buf.base, gdbctx->out_buf.len, 0);
++                if (i != gdbctx->out_buf.len) gdbctx->gdb_gone = TRUE;
++            }
+             reply_buffer_clear(&gdbctx->out_buf);
+         }
+         else
+@@ -2393,6 +2569,7 @@
+ 
+ #define FLAG_NO_START   1
+ #define FLAG_WITH_XTERM 2
++#define FLAG_ATTACHED   4
+ 
+ static HANDLE gdb_exec(unsigned port, unsigned flags)
+ {
+@@ -2454,13 +2631,14 @@
+     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (char*)&reuseaddr, sizeof(reuseaddr));
+ 
+     s_addrs.sin_family = AF_INET;
+-    s_addrs.sin_addr.S_un.S_addr = INADDR_ANY;
++    s_addrs.sin_addr.S_un.S_addr = htonl(INADDR_LOOPBACK);
+     s_addrs.sin_port = htons(port);
+-    if (bind(sock, (struct sockaddr *)&s_addrs, sizeof(s_addrs)) == -1)
+-        goto cleanup;
+-
+-    if (listen(sock, 1) == -1 || getsockname(sock, (struct sockaddr *)&s_addrs, &s_len) == -1)
++    if (bind(sock, (struct sockaddr *)&s_addrs, sizeof(s_addrs)) == -1 ||
++        listen(sock, 1) == -1 || getsockname(sock, (struct sockaddr *)&s_addrs, &s_len) == -1)
++    {
++        fprintf(stderr, "Cannot listen on port %u: error %u\n", port, WSAGetLastError());
+         goto cleanup;
++    }
+ 
+     /* step 2: do the process internal creation */
+     handle_debug_event(gdbctx, FALSE);
+@@ -2512,6 +2690,8 @@
+     gdbctx->exec_tid = -1;
+     gdbctx->other_tid = -1;
+     list_init(&gdbctx->xpoint_list);
++    list_init(&gdbctx->int3_list);
++    gdbctx->gdb_gone = FALSE;
+     gdbctx->process = NULL;
+     gdbctx->no_ack_mode = FALSE;
+     for (i = 0; i < ARRAY_SIZE(gdbctx->wine_segs); i++)
+@@ -2530,7 +2710,16 @@
+              * and the only one of this type  */
+             assert(gdbctx->process == NULL && gdbctx->de.dwProcessId == dbg_curr_pid);
+             /* gdbctx->dwProcessId = pid; */
+-            if (!gdb_startup(gdbctx, flags, port)) return FALSE;
++            if (!gdb_startup(gdbctx, flags, port))
++            {
++                /* no gdb: a process the proxy attached to keeps running */
++                if (flags & FLAG_ATTACHED)
++                {
++                    ContinueDebugEvent(gdbctx->de.dwProcessId, gdbctx->de.dwThreadId, DBG_CONTINUE);
++                    DebugActiveProcessStop(dbg_curr_pid);
++                }
++                return FALSE;
++            }
+         }
+         else if (!handle_debug_event(gdbctx, FALSE))
+             break;
+@@ -2560,15 +2749,19 @@
+         if (FD_ISSET( gdbctx.sock, &err_fds ))
+         {
+             ERR("gdb hung up\n");
+-            /* kill also debuggee process - questionnable - */
+-            detach_debuggee(&gdbctx, TRUE);
++            gdb_lost(&gdbctx);
+             break;
+         }
+         if (FD_ISSET( gdbctx.sock, &read_fds ))
+         {
+-            if (fetch_data(&gdbctx) > 0)
++            if (fetch_data(&gdbctx) <= 0)
++                gdbctx.gdb_gone = TRUE;
++            else if (extract_packets(&gdbctx))
++                break;
++            if (gdbctx.gdb_gone)
+             {
+-                if (extract_packets(&gdbctx)) break;
++                gdb_lost(&gdbctx);
++                break;
+             }
+         }
+     }
+@@ -2610,8 +2803,9 @@
+         }
+         return -1;
+     }
+-    if (dbg_active_attach(argc, argv) == start_ok ||
+-        dbg_active_launch(argc, argv) == start_ok)
++    if (dbg_active_attach(argc, argv) == start_ok)
++        return gdb_remote(gdb_flags | FLAG_ATTACHED, port);
++    if (dbg_active_launch(argc, argv) == start_ok)
+         return gdb_remote(gdb_flags, port);
+ 
+     return -1;

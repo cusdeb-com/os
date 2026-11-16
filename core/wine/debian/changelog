@@ -1,3 +1,13 @@
+wine (11.19.0-3cd) trixie; urgency=medium
+
+  * debian/patches/0027-winedbg-gdbproxy-loopback-detach.patch: listen on
+    loopback only and detach from the debuggee when gdb disconnects,
+    removing gdb's breakpoints; detach from an attached debuggee when the
+    port cannot be opened; fix gdb memory writes over 32 bytes and a crash
+    when a hardware breakpoint of an exited thread is removed.
+
+ -- Nsenixx <sluppystr@gmail.com>  Mon, 16 Nov 2026 10:46:27 +0300
+
 wine (11.19.0-2cd) trixie; urgency=medium
 
   * debian/patches/0012-uxtheme-theme-font-system-dpi.patch: above 96
