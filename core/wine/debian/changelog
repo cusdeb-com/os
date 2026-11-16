@@ -11,6 +11,11 @@ wine (11.19.0-3cd) trixie; urgency=medium
     environment given to the crash handler intact when WINEDEBUG is set.
   * debian/patches/0030-winedbg-source-path-env.patch: take the initial
     source search path of winedbg from WINEDBG_SOURCE_PATH.
+  * debian/control, debian/rules, Makefile, tools/install-debug-symbols.sh:
+    add the wine-dbg package with debug symbols for the 32-bit (i386) PE
+    modules and unix libraries. It is built only with the pkg.wine.dbg
+    build profile (make build DBG=1); skip dh_dwz for it.
+  * Makefile: add patch and install-dbg-in-container targets.
 
  -- Nsenixx <sluppystr@gmail.com>  Mon, 16 Nov 2026 10:46:27 +0300
 

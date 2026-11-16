@@ -20,6 +20,13 @@ override_dh_auto_build:
 override_dh_auto_install:
 	$(MAKE) install-in-container DESTDIR=$(CURDIR)/debian/wine INSTALL_PROGRAM_FLAGS=-s
 	install -D -m 644 debian/wine.binfmts $(CURDIR)/debian/wine/usr/share/binfmts/wine
+ifneq ($(filter pkg.wine.dbg,$(DEB_BUILD_PROFILES)),)
+	$(MAKE) install-dbg-in-container DESTDIR=$(CURDIR)/debian/wine-dbg
+endif
+
+# Wine's dbghelp cannot read dwz-compressed DWARF (DW_FORM_GNU_*_alt).
+override_dh_dwz:
+	dh_dwz -Nwine-dbg
 
 override_dh_makeshlibs:
 	dh_makeshlibs --no-scripts

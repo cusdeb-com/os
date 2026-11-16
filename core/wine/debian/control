@@ -132,3 +132,13 @@ Description: Free and open-source Win32 implementation (CusDeb build)
  .
  This package provides a custom Wine build used as a dependency for the CDEX
  desktop environment.
+
+Package: wine-dbg
+Section: debug
+Architecture: amd64
+Build-Profiles: <pkg.wine.dbg>
+Depends: wine (= ${binary:Version}),
+         ${misc:Depends}
+Description: Debug symbols for the 32-bit part of Wine (CusDeb build)
+ Separate debug symbols for the i386 PE modules and unix libraries of the
+ wine package, looked up by build-id from gdb and winedbg.
