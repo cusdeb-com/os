@@ -5,6 +5,8 @@ wine (11.19.0-3cd) trixie; urgency=medium
     removing gdb's breakpoints; detach from an attached debuggee when the
     port cannot be opened; fix gdb memory writes over 32 bytes and a crash
     when a hardware breakpoint of an exited thread is removed.
+  * debian/patches/0028-dbghelp-elf-module-real-path.patch: report the
+    path of ELF modules, so the gdb proxy names the unix libraries.
 
  -- Nsenixx <sluppystr@gmail.com>  Mon, 16 Nov 2026 10:46:27 +0300
 

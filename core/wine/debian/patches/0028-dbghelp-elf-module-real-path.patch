@@ -1,0 +1,19 @@
+Author: CusDeb OS Team
+Description: dbghelp: Keep the path of ELF modules as their real path.
+ SymGetModuleInfo returns an empty LoadedImageName for a module whose
+ symbols are not loaded yet, unless it has a real path and
+ SYMOPT_EX_WINE_MODULE_REAL_PATH is set. ELF modules had none, so the
+ winedbg gdb proxy reported the unix libraries without a name and gdb
+ warned that it could not load their symbols.
+Last-Modified: Wed, 11 Nov 2026 13:41:01 +0300
+
+--- a/src/dlls/dbghelp/elf_module.c
++++ b/src/dlls/dbghelp/elf_module.c
+@@ -1254,6 +1254,7 @@
+             HeapFree(GetProcessHeap(), 0, modfmt);
+             return FALSE;
+         }
++        elf_info->module->real_path = pool_wcsdup(&elf_info->module->pool, filename);
+         elf_info->module->reloc_delta = elf_info->module->module.BaseOfImage - fmap->u.elf.elf_start;
+         elf_module_info = (void*)(modfmt + 1);
+         elf_info->module->format_info[DFI_ELF] = modfmt;

@@ -25,3 +25,4 @@
 0025-winex11-cursor-dpi.patch
 0026-taskmgr-dpi.patch
 0027-winedbg-gdbproxy-loopback-detach.patch
+0028-dbghelp-elf-module-real-path.patch
