@@ -9,6 +9,8 @@ wine (11.19.0-3cd) trixie; urgency=medium
     path of ELF modules, so the gdb proxy names the unix libraries.
   * debian/patches/0029-kernelbase-debugger-environment.patch: keep the
     environment given to the crash handler intact when WINEDEBUG is set.
+  * debian/patches/0030-winedbg-source-path-env.patch: take the initial
+    source search path of winedbg from WINEDBG_SOURCE_PATH.
 
  -- Nsenixx <sluppystr@gmail.com>  Mon, 16 Nov 2026 10:46:27 +0300
 

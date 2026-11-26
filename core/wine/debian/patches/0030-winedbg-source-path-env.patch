@@ -1,0 +1,29 @@
+Author: CusDeb OS Team
+Description: winedbg: Take the initial source search path from the environment.
+ The source search path can only be set with the "dir" command, which
+ runs after winedbg has stopped at the first exception and tried to
+ list the source there, so that first listing always fails with "Unable
+ to access file". Start each process with the path given in
+ WINEDBG_SOURCE_PATH, in the format the search path is kept in:
+ directories separated by semicolons.
+Last-Modified: Thu, 26 Nov 2026 18:00:00 +0300
+
+--- a/src/programs/winedbg/winedbg.c
++++ b/src/programs/winedbg/winedbg.c
+@@ -257,6 +257,7 @@
+ struct dbg_process*	dbg_add_process(const struct be_process_io* pio, DWORD pid, HANDLE h)
+ {
+     struct dbg_process*	p;
++    const char *search_path = getenv("WINEDBG_SOURCE_PATH");
+     BOOL wow64;
+ 
+     if ((p = dbg_get_process(pid)))
+@@ -283,7 +284,7 @@
+     p->delayed_bp = NULL;
+     p->num_delayed_bp = 0;
+     p->source_ofiles = NULL;
+-    p->search_path = NULL;
++    p->search_path = search_path ? strdup(search_path) : NULL;
+     p->source_current_file[0] = '\0';
+     p->source_start_line = -1;
+     p->source_end_line = -1;

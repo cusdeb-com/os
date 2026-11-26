@@ -27,3 +27,4 @@
 0027-winedbg-gdbproxy-loopback-detach.patch
 0028-dbghelp-elf-module-real-path.patch
 0029-kernelbase-debugger-environment.patch
+0030-winedbg-source-path-env.patch
