@@ -7,6 +7,8 @@ wine (11.19.0-3cd) trixie; urgency=medium
     when a hardware breakpoint of an exited thread is removed.
   * debian/patches/0028-dbghelp-elf-module-real-path.patch: report the
     path of ELF modules, so the gdb proxy names the unix libraries.
+  * debian/patches/0029-kernelbase-debugger-environment.patch: keep the
+    environment given to the crash handler intact when WINEDEBUG is set.
 
  -- Nsenixx <sluppystr@gmail.com>  Mon, 16 Nov 2026 10:46:27 +0300
 

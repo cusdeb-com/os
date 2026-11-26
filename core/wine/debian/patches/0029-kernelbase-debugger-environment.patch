@@ -1,0 +1,19 @@
+Author: CusDeb OS Team
+Description: kernelbase: Keep the environment intact when starting the debugger.
+ start_debugger() empties WINEDEBUG in the environment it gives to the
+ debugger by moving the rest of the block over the value. The length it
+ passes to memmove() is counted in characters, not bytes, so only half
+ of the block is moved and the variables after WINEDEBUG are damaged.
+Last-Modified: Thu, 26 Nov 2026 18:00:00 +0300
+
+--- a/src/dlls/kernelbase/debug.c
++++ b/src/dlls/kernelbase/debug.c
+@@ -565,7 +565,7 @@
+                 WCHAR *next = p + lstrlenW(p);
+                 WCHAR *end = next + 1;
+                 while (*end) end += lstrlenW(end) + 1;
+-                memmove( p + 10, next, end + 1 - next );
++                memmove( p + 10, next, (end + 1 - next) * sizeof(WCHAR) );
+                 break;
+             }
+         }
