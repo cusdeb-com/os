@@ -1,0 +1,10 @@
+#!/usr/bin/make -f
+
+PACKAGE_DIR ?= .xembed-build/packages
+
+%:
+	dh $@ --buildsystem=cmake --builddirectory=.xembed-build/cmake
+
+override_dh_builddeb:
+	mkdir -p "$(PACKAGE_DIR)"
+	dh_builddeb --destdir="$(PACKAGE_DIR)"

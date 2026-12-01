@@ -1,0 +1,975 @@
+#!/usr/bin/python3
+"""Connect the session's StatusNotifierItem clients to the CDEX notification area.
+
+The bridge owns SNI registrations and GTK menus. A single Win32 helper receives
+icon updates over stdio and sends tray actions back. The XEmbed proxy publishes
+legacy X11 icons through the same SNI interfaces.
+"""
+import os
+import json
+import tempfile
+import signal
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import dbus
+import dbus.service
+import gi
+from dbus.mainloop.glib import DBusGMainLoop
+
+sys.path.insert(0, "/usr/lib/cdex")
+from cdex_sni_protocol import (  # noqa: E402
+    HELPER_RETRY_LIMIT,
+    HELPER_RETRY_WINDOW,
+    MAX_SET_LINE_BYTES,
+    PROTOCOL_VERSION,
+    TrayIdAllocator,
+    UpdateCoalescer,
+    format_set_message,
+    helper_retry_delay,
+    parse_host_message,
+    registered_item_key,
+    recoverable_service_names,
+)
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("DbusmenuGtk3", "0.4")
+from gi.repository import DbusmenuGtk3, GdkPixbuf, GLib, Gtk
+
+
+PREFIX = Path(os.environ.get("WINEPREFIX", str(Path.home() / ".wine"))).expanduser()
+HOST_EXE = Path("/usr/lib/cdex/cdex-sni-host.exe")
+
+WATCHER_FDO = "org.freedesktop.StatusNotifierWatcher"
+WATCHER_KDE = "org.kde.StatusNotifierWatcher"
+WATCHER_PATH = "/StatusNotifierWatcher"
+ITEM_INTERFACES = ("org.freedesktop.StatusNotifierItem", "org.kde.StatusNotifierItem")
+ITEM_PATH = "/StatusNotifierItem"
+HELPER_HELLO_TIMEOUT = 10
+PROXY_RETRY_LIMIT = 5
+PROXY_RETRY_WINDOW = 60
+
+
+def _runtime_items_path():
+    """Locate the recovery file in the user's session runtime directory."""
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime_dir:
+        return None
+    path = Path(runtime_dir)
+    if not path.is_dir() or path.stat().st_uid != os.getuid():
+        return None
+    return path / "cdex-sni-items.json"
+
+
+def _read_saved_items(path, bus_id):
+    """Read addresses saved for this bus, where unique names remain valid."""
+    if path is None:
+        return []
+    try:
+        data = json.loads(path.read_text())
+        if data.get("bus_id") == bus_id and isinstance(data.get("items"), list):
+            return [(str(owner), str(item_path)) for owner, item_path in data["items"]
+                    if str(owner).startswith(":") and str(item_path).startswith("/")]
+    except (OSError, ValueError, TypeError):
+        pass
+    return []
+
+
+def _write_saved_items(path, bus_id, items):
+    """Replace the address snapshot atomically for the next bridge start."""
+    if path is None:
+        return
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
+            temporary = stream.name
+            json.dump({"bus_id": bus_id, "items": sorted(items)}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except OSError as error:
+        write_log(f"Could not save SNI item addresses: {error}")
+        if temporary:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+
+
+def make_ico(pixmaps):
+    """Encode the nearest valid ARGB32 pixmap as a 32×32 Windows icon."""
+    choices = [
+        (int(width), int(height), bytes(pixels))
+        for width, height, pixels in pixmaps
+        if 1 <= int(width) <= 256 and 1 <= int(height) <= 256
+        and len(pixels) == int(width) * int(height) * 4
+    ]
+    if not choices:
+        raise ValueError("SNI item did not provide a valid ARGB32 IconPixmap")
+
+    width, height, argb = min(
+        choices,
+        key=lambda item: (
+            abs(item[0] - 32) + abs(item[1] - 32),
+            abs(item[0] * item[1] - 1024),
+        ),
+    )
+    if (width, height) != (32, 32):
+        rgba = bytearray()
+        for offset in range(0, len(argb), 4):
+            alpha, red, green, blue = argb[offset:offset + 4]
+            rgba.extend((red, green, blue, alpha))
+        pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
+            GLib.Bytes.new(rgba), GdkPixbuf.Colorspace.RGB, True, 8,
+            width, height, width * 4,
+        )
+        scaled = pixbuf.scale_simple(32, 32, GdkPixbuf.InterpType.BILINEAR)
+        if scaled is None:
+            raise ValueError("Could not scale SNI icon to 32x32")
+        pixels = scaled.get_pixels()
+        argb = bytes(
+            channel
+            for offset in range(0, len(pixels), 4)
+            for channel in (pixels[offset + 3], pixels[offset], pixels[offset + 1], pixels[offset + 2])
+        )
+        width = height = 32
+
+    xor = bytearray()
+    mask_stride = ((width + 31) // 32) * 4
+    mask = bytearray(mask_stride * height)
+    for y in range(height - 1, -1, -1):
+        for x in range(width):
+            offset = (y * width + x) * 4
+            alpha, red, green, blue = argb[offset:offset + 4]
+            xor.extend((blue, green, red, alpha))
+            if alpha < 128:
+                mask[(height - 1 - y) * mask_stride + x // 8] |= 0x80 >> (x % 8)
+
+    bitmap = struct.pack(
+        "<IiiHHIIiiII", 40, width, height * 2, 1, 32, 0,
+        len(xor) + len(mask), 0, 0, 0, 0,
+    ) + xor + mask
+    entry = struct.pack(
+        "<BBBBHHII", width & 0xff, height & 0xff, 0, 0, 1, 32,
+        len(bitmap), 22,
+    )
+    return struct.pack("<HHH", 0, 1, 1) + entry + bitmap
+
+
+def write_log(message):
+    """Write a diagnostic to the session log without buffering it."""
+    print(message, flush=True)
+
+
+def create_menu(service, path):
+    """Create a GTK menu and bind its shortcut group to the D-Bus menu client."""
+    menu = DbusmenuGtk3.Menu.new(service, path)
+    group = Gtk.AccelGroup()
+    menu.set_accel_group(group)
+    menu.get_client().set_accel_group(group)
+    return menu
+
+
+class KDEStatusNotifierAPI(dbus.service.Object):
+    """Export the KDE watcher interface used by clients such as the XEmbed proxy."""
+
+    @dbus.service.method(WATCHER_KDE, in_signature="s", out_signature="", sender_keyword="sender")
+    def RegisterStatusNotifierItem(self, service, sender=None):
+        """Register an item through the KDE watcher interface."""
+        self._register_item(str(service), sender)
+
+    @dbus.service.method(WATCHER_KDE, in_signature="s", out_signature="")
+    def RegisterStatusNotifierHost(self, service):
+        """Announce an available host to KDE watcher clients."""
+        write_log(f"Registered StatusNotifierHost: {service}")
+        self.host_registered = True
+        KDEStatusNotifierAPI.StatusNotifierHostRegistered(self)
+
+    @dbus.service.signal(WATCHER_KDE, signature="s")
+    def StatusNotifierItemRegistered(self, service):
+        """Notify KDE watcher clients that an item is ready."""
+        pass
+
+    @dbus.service.signal(WATCHER_KDE, signature="s")
+    def StatusNotifierItemUnregistered(self, service):
+        """Notify KDE watcher clients that an item has been removed."""
+        pass
+
+    @dbus.service.signal(WATCHER_KDE)
+    def StatusNotifierHostRegistered(self):
+        """Signal host availability on the KDE watcher interface."""
+        pass
+
+
+class StatusNotifierHost(KDEStatusNotifierAPI):
+    """Track SNI objects and synchronize their icons with the Win32 helper."""
+
+    def __init__(self, bus):
+        """Claim the watcher names and initialize recovery for this session bus."""
+        super().__init__(bus, WATCHER_PATH)
+        self.bus = bus
+        self.items = {}
+        self.saved_items_path = _runtime_items_path()
+        daemon = dbus.Interface(
+            bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"),
+            "org.freedesktop.DBus",
+        )
+        self.bus_id = str(daemon.GetId())
+        self.saved_items = set(_read_saved_items(self.saved_items_path, self.bus_id))
+        self.helper = None
+        self.helper_output = bytearray()
+        self.helper_input = bytearray()
+        self.input_watch = None
+        self.output_watch = None
+        self.stopping = False
+        self.helper_ready = False
+        self.helper_startup_source = None
+        self.helper_retry_source = None
+        self.helper_attempts = []
+        self.id_allocator = TrayIdAllocator()
+        self.icon_updates = UpdateCoalescer()
+        self.icon_update_source = None
+        self.host_registered = True
+        self.host_name = f"org.freedesktop.StatusNotifierHost-{os.getpid()}"
+        self.names = [
+            dbus.service.BusName(WATCHER_FDO, bus=bus, do_not_queue=True),
+            dbus.service.BusName(WATCHER_KDE, bus=bus, do_not_queue=True),
+            dbus.service.BusName(self.host_name, bus=bus, do_not_queue=True),
+        ]
+        bus.add_signal_receiver(
+            self._name_owner_changed,
+            signal_name="NameOwnerChanged",
+            dbus_interface="org.freedesktop.DBus",
+        )
+        for item_interface in ITEM_INTERFACES:
+            for signal_name in ("NewIcon", "NewToolTip", "NewTitle"):
+                bus.add_signal_receiver(
+                    self._item_property_changed,
+                    signal_name=signal_name,
+                    dbus_interface=item_interface,
+                    sender_keyword="sender",
+                    path_keyword="path",
+                )
+        self._start_helper()
+        GLib.idle_add(self._recover_existing_items)
+
+    def _recover_existing_items(self):
+        """Probe saved object paths and discover items at the default path."""
+        daemon = dbus.Interface(
+            self.bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus"),
+            "org.freedesktop.DBus",
+        )
+        names = [str(name) for name in daemon.ListNames()]
+        preferred = [name for name in names if name.startswith((
+            "org.kde.StatusNotifierItem-", "org.freedesktop.StatusNotifierItem-"))]
+        unique = [name for name in names if name.startswith(":")]
+        owners = {}
+        for name in preferred + unique:
+            try:
+                owners[name] = str(daemon.GetNameOwner(name))
+            except dbus.DBusException as error:
+                write_log(f"SNI discovery failed for {name}: {error}")
+        names = recoverable_service_names(preferred, unique, owners)
+        addresses = set(self.saved_items)
+        addresses.update((owners[name], ITEM_PATH) for name in names if name in owners)
+        for owner, path in addresses:
+            try:
+                obj = self.bus.get_object(owner, path, introspect=False)
+                props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+                for interface in ITEM_INTERFACES:
+                    props.GetAll(interface,
+                        reply_handler=lambda values, owner=owner, path=path: self._recover_item(owner, values, path),
+                        error_handler=lambda error: None,
+                        timeout=2)
+            except dbus.DBusException as error:
+                write_log(f"SNI discovery failed for {owner}: {error}")
+        return GLib.SOURCE_REMOVE
+
+    def _recover_item(self, service, properties, path=ITEM_PATH):
+        """Restore a probed object if it advertises an SNI item ID."""
+        if properties.get("Id"):
+            self._register_item(path if path != ITEM_PATH else service, service)
+
+    def _register_item(self, service, sender):
+        """Resolve a bus name or sender-relative path to one SNI registration."""
+        if service.startswith("/"):
+            path = service
+            service = sender
+        else:
+            path = ITEM_PATH
+        try:
+            owner = service if service.startswith(":") else str(self.bus.get_name_owner(service))
+        except dbus.DBusException:
+            return
+        key = registered_item_key(owner, path)
+        if key in self.items:
+            return
+        slot = self.id_allocator.allocate(item["slot"] for item in self.items.values())
+        if slot is None:
+            write_log("No free tray icon identifiers")
+            return
+        self.items[key] = {
+            "path": path,
+            "owner": owner,
+            "key": key,
+            "registration": owner + path,
+            "ready": False,
+            "slot": slot,
+            "last_sent": None,
+            "retry_source": None,
+        }
+        GLib.idle_add(self._load_item, key)
+
+    def _load_item(self, service):
+        """Request properties from the registered owner's object path."""
+        item = self.items.get(service)
+        if item is None:
+            return GLib.SOURCE_REMOVE
+        try:
+            obj = self.bus.get_object(item["owner"], item["path"], introspect=False)
+            props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+            self._get_item_properties(service, item, obj, props, 0)
+        except Exception as error:
+            write_log(f"Failed to load {service}: {error}")
+        return GLib.SOURCE_REMOVE
+
+    def _get_item_properties(self, service, item, obj, props, index):
+        """Read properties asynchronously, trying the next SNI interface if needed."""
+        if self.items.get(service) is not item:
+            return
+        interface = ITEM_INTERFACES[index]
+
+        def loaded(properties):
+            """Apply usable properties or try the remaining interface."""
+            if properties:
+                self._complete_item_load(service, item, obj, props, interface, properties)
+            elif index + 1 < len(ITEM_INTERFACES):
+                self._get_item_properties(service, item, obj, props, index + 1)
+            else:
+                write_log(f"No SNI properties available for {service}")
+
+        def failed(error):
+            """Try the next interface if the same item is still registered."""
+            if self.items.get(service) is not item:
+                return
+            if index + 1 < len(ITEM_INTERFACES):
+                self._get_item_properties(service, item, obj, props, index + 1)
+            else:
+                write_log(f"Could not read SNI properties for {service}: {error}")
+
+        props.GetAll(interface, reply_handler=loaded, error_handler=failed, timeout=2)
+
+    def _complete_item_load(self, service, item, obj, props, interface, properties):
+        """Apply properties for the current registration and publish its icon."""
+        if self.items.get(service) is not item:
+            return
+        try:
+            pixmaps = properties.get("IconPixmap", [])
+            name = str(properties.get("IconName", ""))
+            if name:
+                theme = Gtk.IconTheme.get_default()
+                theme_path = str(properties.get("IconThemePath", ""))
+                if theme_path and theme_path not in theme.get_search_path():
+                    theme.append_search_path(theme_path)
+                try:
+                    if os.path.isabs(name):
+                        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(name, 32, 32, True)
+                    else:
+                        pixbuf = theme.load_icon(name, 32, 0)
+                    pixels = pixbuf.add_alpha(False, 0, 0, 0)
+                    rgba = pixels.get_pixels()
+                    rowstride = pixels.get_rowstride()
+                    width, height = pixels.get_width(), pixels.get_height()
+                    argb = bytearray()
+                    for y in range(height):
+                        for x in range(width):
+                            offset = y * rowstride + x * 4
+                            red, green, blue, alpha = rgba[offset:offset + 4]
+                            argb.extend((alpha, red, green, blue))
+                    pixmaps = [(width, height, argb)]
+                except GLib.Error:
+                    pass
+            icon = make_ico(pixmaps)
+            tooltip = properties.get("ToolTip", ("", [], "", ""))
+            title = str(tooltip[2]) or str(properties.get("Title", ""))
+            was_ready = item["ready"]
+            item.update({
+                "ready": True,
+                "props": props,
+                "item": dbus.Interface(obj, interface),
+                "interface": interface,
+                "title": title,
+                "icon": icon,
+                "menu_path": str(properties.get("Menu", "")),
+            })
+            if item["menu_path"] and item["menu_path"] != "/NO_DBUSMENU" and not item.get("menu"):
+                item["menu"] = create_menu(item["owner"], item["menu_path"])
+            self._send_item(item)
+            if not was_ready:
+                self.saved_items.add((item["owner"], item["path"]))
+                _write_saved_items(self.saved_items_path, self.bus_id, self.saved_items)
+                self._emit_items_changed(item["registration"], registered=True)
+        except Exception as error:
+            write_log(f"Failed to load {service}: {error}")
+
+    def _item_property_changed(self, sender=None, path=None):
+        """Schedule a coalesced refresh for the item that emitted the signal."""
+        for service, item in list(self.items.items()):
+            if path == item["path"] and sender == item["owner"]:
+                self.icon_updates.schedule(service, None, time.monotonic())
+                if self.icon_update_source is None:
+                    self.icon_update_source = GLib.timeout_add(25, self._flush_icon_updates)
+
+    def _flush_icon_updates(self):
+        """Refresh due items and stop the timer when all updates are drained."""
+        for service, _ in self.icon_updates.pop_due(time.monotonic()):
+            if service in self.items:
+                self._load_item(service)
+        delay = self.icon_updates.next_delay(time.monotonic())
+        if delay is None:
+            self.icon_update_source = None
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def _name_owner_changed(self, name, old_owner, new_owner):
+        """Remove live and saved registrations when their unique owner leaves."""
+        if name == old_owner and not new_owner:
+            removed = {address for address in self.saved_items if address[0] == name}
+            if removed:
+                self.saved_items.difference_update(removed)
+                _write_saved_items(self.saved_items_path, self.bus_id, self.saved_items)
+            for key, item in list(self.items.items()):
+                if item["owner"] == name:
+                    self._remove_item(key)
+
+    def _remove_item(self, service):
+        """Dispose of the item's menu and pending work, then remove its icon."""
+        item = self.items.pop(service, None)
+        if item is None:
+            return
+        self.icon_updates.pending.pop(service, None)
+        if item.get("retry_source"):
+            GLib.source_remove(item["retry_source"])
+        if item.get("menu"):
+            window = item.get("accel_window")
+            group = item["menu"].get_accel_group()
+            if window is not None and group is not None:
+                window.remove_accel_group(group)
+            item["menu"].destroy()
+        if item["ready"]:
+            self._queue_command(f"DELETE {item['slot']}\n".encode("ascii"))
+        if not self.icon_updates.pending and self.icon_update_source is not None:
+            GLib.source_remove(self.icon_update_source)
+            self.icon_update_source = None
+        write_log(f"Removed SNI item {service}")
+        self._emit_items_changed(item["registration"], registered=False)
+
+    def _emit_items_changed(self, service, registered):
+        """Publish the item change and list snapshot on both watcher interfaces."""
+        full_name = service
+        if registered:
+            self.StatusNotifierItemRegistered(full_name)
+            KDEStatusNotifierAPI.StatusNotifierItemRegistered(self, full_name)
+        else:
+            self.StatusNotifierItemUnregistered(full_name)
+            KDEStatusNotifierAPI.StatusNotifierItemUnregistered(self, full_name)
+        self.PropertiesChanged(
+            WATCHER_FDO,
+            {"RegisteredStatusNotifierItems": self._items()},
+            [],
+        )
+        self.PropertiesChanged(
+            WATCHER_KDE,
+            {"RegisteredStatusNotifierItems": self._items()},
+            [],
+        )
+
+    def _items(self):
+        """Return the D-Bus addresses of items with loaded icon data."""
+        return dbus.Array(
+            [dbus.String(item["registration"]) for item in self.items.values() if item["ready"]],
+            signature="s",
+        )
+
+    def _show_menu(self, item, x, y):
+        """Keep the popup within the work area as its items arrive from D-Bus."""
+        menu = item.get("menu")
+        if menu is None:
+            menu = create_menu(item["owner"], item["menu_path"])
+            item["menu"] = menu
+
+        def position(*args):
+            """Place the popup above the anchor within the current monitor."""
+            screen = menu.get_screen()
+            monitor = screen.get_monitor_at_point(x, y)
+            bounds = screen.get_monitor_workarea(monitor)
+            _, natural = menu.get_preferred_size()
+            menu_x = max(bounds.x, min(x, bounds.x + bounds.width - natural.width))
+            menu_y = max(bounds.y, min(y - natural.height, bounds.y + bounds.height - natural.height))
+            return menu_x, menu_y, False
+
+        if not item.get("menu_size_handler"):
+            def size_changed(widget, allocation):
+                """Schedule repositioning when newly loaded content changes size."""
+                size = (allocation.width, allocation.height)
+                if item.get("menu_size") != size:
+                    item["menu_size"] = size
+
+                    def reposition():
+                        """Move the popup only if it is still visible."""
+                        if widget.get_visible():
+                            widget.reposition()
+                        return GLib.SOURCE_REMOVE
+
+                    GLib.idle_add(reposition)
+
+            item["menu_size_handler"] = menu.connect("size-allocate", size_changed)
+
+        menu.show()
+        menu.popup(None, None, position, None, 3, Gtk.get_current_event_time())
+        window = menu.get_toplevel()
+        group = menu.get_accel_group()
+        previous = item.get("accel_window")
+        if isinstance(window, Gtk.Window) and group and previous is not window:
+            if previous is not None:
+                previous.remove_accel_group(group)
+            window.add_accel_group(group)
+            item["accel_window"] = window
+
+    def _start_helper(self):
+        """Start the sole Win32 helper and arm its handshake timeout."""
+        if self.stopping:
+            return GLib.SOURCE_REMOVE
+        if self.helper is not None:
+            return GLib.SOURCE_REMOVE
+        now = time.monotonic()
+        self.helper_attempts = [stamp for stamp in self.helper_attempts
+                                if now - stamp < HELPER_RETRY_WINDOW]
+        if len(self.helper_attempts) >= HELPER_RETRY_LIMIT:
+            self._schedule_helper_retry()
+            return GLib.SOURCE_REMOVE
+        self.helper_attempts.append(now)
+        try:
+            self.helper = subprocess.Popen(
+                ["wine", str(HOST_EXE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                env={**os.environ, "WINEPREFIX": str(PREFIX)}, bufsize=0,
+                start_new_session=True,
+            )
+            helper = self.helper
+            self.helper_ready = False
+            os.set_blocking(self.helper.stdin.fileno(), False)
+            os.set_blocking(self.helper.stdout.fileno(), False)
+            self.helper_output.clear()
+            self.helper_input.clear()
+            self.output_watch = GLib.io_add_watch(
+                self.helper.stdout.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
+                lambda source, condition: self._read_helper(helper, source, condition),
+            )
+            self.helper_startup_source = GLib.timeout_add_seconds(
+                HELPER_HELLO_TIMEOUT, self._helper_hello_timeout, helper)
+            write_log(f"Started Wine tray helper: pid={self.helper.pid}")
+        except OSError as error:
+            helper = self.helper
+            self.helper = None
+            if helper is not None:
+                helper.kill()
+                helper.wait()
+            write_log(f"Could not start Wine tray helper: {error}")
+            self._schedule_helper_retry()
+        return GLib.SOURCE_REMOVE
+
+    def _schedule_helper_retry(self):
+        """Schedule one restart subject to the helper's retry window."""
+        if self.stopping or self.helper_retry_source is not None:
+            return
+        delay = helper_retry_delay(self.helper_attempts, time.monotonic())
+        write_log(f"Retrying Wine tray helper in {delay}s")
+        self.helper_retry_source = GLib.timeout_add_seconds(delay, self._retry_helper)
+
+    def _retry_helper(self):
+        """Consume the scheduled restart and try to start the helper."""
+        self.helper_retry_source = None
+        return self._start_helper()
+
+    def _helper_hello_timeout(self, helper):
+        """Terminate the current helper if its handshake did not finish in time."""
+        self.helper_startup_source = None
+        if helper is self.helper and not self.helper_ready:
+            write_log("Wine tray helper did not send HELLO before timeout")
+            helper.kill()
+        return GLib.SOURCE_REMOVE
+
+    def _send_item(self, item, force=False):
+        """Queue a SET for changed icon data or explicitly replay the item."""
+        try:
+            command = format_set_message(item["slot"], item["icon"], item["title"])
+        except (TypeError, ValueError) as error:
+            write_log(f"Cannot encode tray icon {item['slot']}: {error}")
+            return False
+        state = (item["icon"], item["title"])
+        if not force and item.get("last_sent") == state:
+            return False
+        if self._queue_command(command):
+            item["last_sent"] = state
+            return True
+        return False
+
+    def _queue_command(self, command):
+        """Queue a command without blocking the main loop on the helper pipe."""
+        if self.helper is None or not self.helper_ready:
+            return False
+        if len(self.helper_input) + len(command) > 4 * 1024 * 1024:
+            write_log("Tray helper is not consuming commands; restarting")
+            self.helper.kill()
+            return False
+        self.helper_input.extend(command)
+        if self.input_watch is None:
+            self.input_watch = GLib.io_add_watch(
+                self.helper.stdin.fileno(), GLib.IO_OUT | GLib.IO_HUP | GLib.IO_ERR, self._write_helper)
+        return True
+
+    def _write_helper(self, source, condition):
+        """Flush queued bytes as the helper pipe becomes writable."""
+        if condition & (GLib.IO_HUP | GLib.IO_ERR):
+            self.input_watch = None
+            return GLib.SOURCE_REMOVE
+        try:
+            written = os.write(source, self.helper_input)
+            del self.helper_input[:written]
+        except BlockingIOError:
+            return GLib.SOURCE_CONTINUE
+        except OSError as error:
+            write_log(f"Tray helper input failed: {error}")
+            self.input_watch = None
+            return GLib.SOURCE_REMOVE
+        if not self.helper_input:
+            self.input_watch = None
+            return GLib.SOURCE_REMOVE
+        return GLib.SOURCE_CONTINUE
+
+    def _read_helper(self, helper, source, condition):
+        """Read helper responses and schedule recovery if its pipe closes."""
+        if helper is not self.helper:
+            return GLib.SOURCE_REMOVE
+        try:
+            data = os.read(source, 4096)
+        except BlockingIOError:
+            return GLib.SOURCE_CONTINUE
+        except OSError:
+            data = b""
+        if not data:
+            self.helper = None
+            self.helper_ready = False
+            if self.helper_startup_source is not None:
+                GLib.source_remove(self.helper_startup_source)
+                self.helper_startup_source = None
+            self.helper_input.clear()
+            if self.input_watch is not None:
+                GLib.source_remove(self.input_watch)
+                self.input_watch = None
+            helper.stdin.close()
+            helper.stdout.close()
+            try:
+                helper.wait(timeout=0)
+            except subprocess.TimeoutExpired:
+                helper.terminate()
+                try:
+                    helper.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    helper.kill()
+                    helper.wait()
+            for item in self.items.values():
+                item["last_sent"] = None
+                if item.get("retry_source"):
+                    GLib.source_remove(item["retry_source"])
+                    item["retry_source"] = None
+            self.output_watch = None
+            if not self.stopping:
+                write_log("Tray helper exited")
+                self._schedule_helper_retry()
+            return GLib.SOURCE_REMOVE
+        self.helper_output.extend(data)
+        if len(self.helper_output) > MAX_SET_LINE_BYTES and b"\n" not in self.helper_output:
+            write_log("Tray helper sent an oversized protocol line; restarting")
+            helper.kill()
+            return GLib.SOURCE_CONTINUE
+        while b"\n" in self.helper_output:
+            line, _, rest = self.helper_output.partition(b"\n")
+            self.helper_output = bytearray(rest)
+            if len(line) + 1 > MAX_SET_LINE_BYTES:
+                write_log("Tray helper sent an oversized protocol line; restarting")
+                helper.kill()
+                return GLib.SOURCE_CONTINUE
+            self._handle_helper_event(line)
+        if len(self.helper_output) > MAX_SET_LINE_BYTES:
+            write_log("Tray helper sent an oversized protocol line; restarting")
+            helper.kill()
+        return GLib.SOURCE_CONTINUE
+
+    def _handle_helper_event(self, line):
+        """Handle the handshake, operation results and tray actions."""
+        try:
+            message = parse_host_message(line)
+            if not self.helper_ready:
+                if message == ("HELLO", PROTOCOL_VERSION):
+                    self.helper_ready = True
+                    if self.helper_startup_source is not None:
+                        GLib.source_remove(self.helper_startup_source)
+                        self.helper_startup_source = None
+                    for item in self.items.values():
+                        if item["ready"]:
+                            item["last_sent"] = None
+                            self._send_item(item, force=True)
+                    write_log(f"Wine tray helper protocol {PROTOCOL_VERSION} ready")
+                else:
+                    write_log(f"Wine tray helper protocol mismatch: {message!r}")
+                    if self.helper:
+                        self.helper.kill()
+                return
+            if message[0] == "HELLO":
+                write_log("Wine tray helper repeated its handshake; restarting")
+                if self.helper:
+                    self.helper.kill()
+                return
+            if message[0] == "RESULT":
+                _, operation, slot, success = message
+                item = next((item for item in self.items.values() if item["slot"] == slot), None)
+                if item is None:
+                    return
+                if operation == "SET":
+                    if success:
+                        if item.get("retry_source"):
+                            GLib.source_remove(item["retry_source"])
+                            item["retry_source"] = None
+                    else:
+                        write_log(f"Tray helper could not set icon {slot}")
+                        if item.get("retry_source") is None:
+                            item["retry_source"] = GLib.timeout_add_seconds(
+                                1, self._retry_set, item["key"], item)
+                elif not success:
+                    write_log(f"Tray helper could not delete icon {slot}")
+                return
+            _, slot, action, x, y = message
+            item = next((item for item in self.items.values() if item["slot"] == slot), None)
+            if item is None or not item["ready"]:
+                return
+            x, y = dbus.Int32(x), dbus.Int32(y)
+            if action == "CONTEXT":
+                if item["menu_path"] and item["menu_path"] != "/NO_DBUSMENU":
+                    self._show_menu(item, x, y)
+                else:
+                    item["item"].ContextMenu(
+                        x, y, reply_handler=lambda: None,
+                        error_handler=lambda error: write_log(f"Tray context menu failed: {error}"),
+                        timeout=2,
+                    )
+            elif action == "ACTIVATE":
+                def activation_failed(error):
+                    """Fall back to the menu if the current item has no Activate method."""
+                    if (error.get_dbus_name() == "org.freedesktop.DBus.Error.UnknownMethod"
+                            and item["menu_path"] and item["menu_path"] != "/NO_DBUSMENU"
+                            and self.items.get(item["key"]) is item):
+                        self._show_menu(item, x, y)
+                    else:
+                        write_log(f"Tray activation failed: {error}")
+
+                item["item"].Activate(
+                    x, y, reply_handler=lambda: None, error_handler=activation_failed, timeout=2,
+                )
+        except (ValueError, UnicodeDecodeError, dbus.DBusException) as error:
+            write_log(f"Invalid or failed tray event: {error}")
+
+    def _retry_set(self, service, item):
+        """Retry the update only if the failed registration is still current."""
+        item["retry_source"] = None
+        if self.items.get(service) is item and self.helper_ready:
+            self._send_item(item, force=True)
+        return GLib.SOURCE_REMOVE
+
+    @dbus.service.method(WATCHER_FDO, in_signature="s", out_signature="", sender_keyword="sender")
+    def RegisterStatusNotifierItem(self, service, sender=None):
+        """Register an item through the freedesktop watcher interface."""
+        self._register_item(str(service), sender)
+
+    @dbus.service.method(WATCHER_FDO, in_signature="s", out_signature="")
+    def RegisterStatusNotifierHost(self, service):
+        """Announce an available host to freedesktop watcher clients."""
+        write_log(f"Registered StatusNotifierHost: {service}")
+        self.host_registered = True
+        self.StatusNotifierHostRegistered()
+
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
+    def Get(self, interface, name):
+        """Return one property from either watcher interface."""
+        if interface not in (WATCHER_FDO, WATCHER_KDE):
+            raise dbus.exceptions.DBusException("Unknown interface")
+        values = {
+            "RegisteredStatusNotifierItems": dbus.Array(
+                [dbus.String(item["registration"]) for item in self.items.values() if item["ready"]],
+                signature="s",
+                variant_level=1,
+            ),
+            "IsStatusNotifierHostRegistered": dbus.Boolean(self.host_registered, variant_level=1),
+            "ProtocolVersion": dbus.Int32(0, variant_level=1),
+        }
+        if name not in values:
+            raise dbus.exceptions.DBusException(f"Unknown property {name}")
+        return values[name]
+
+    @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        """Return the shared watcher property snapshot."""
+        return dbus.Dictionary(
+            {
+                "RegisteredStatusNotifierItems": dbus.Array(
+                    [dbus.String(item["registration"]) for item in self.items.values() if item["ready"]],
+                    signature="s",
+                    variant_level=1,
+                ),
+                "IsStatusNotifierHostRegistered": dbus.Boolean(self.host_registered, variant_level=1),
+                "ProtocolVersion": dbus.Int32(0, variant_level=1),
+            },
+            signature="sv",
+        )
+
+    @dbus.service.signal(WATCHER_FDO, signature="s")
+    def StatusNotifierItemRegistered(self, service):
+        """Notify freedesktop watcher clients that an item is ready."""
+        pass
+
+    @dbus.service.signal(WATCHER_FDO, signature="s")
+    def StatusNotifierItemUnregistered(self, service):
+        """Notify freedesktop watcher clients that an item has been removed."""
+        pass
+
+    @dbus.service.signal(WATCHER_FDO)
+    def StatusNotifierHostRegistered(self):
+        """Signal host availability on the freedesktop watcher interface."""
+        pass
+
+    @dbus.service.signal("org.freedesktop.DBus.Properties", signature="sa{sv}as")
+    def PropertiesChanged(self, interface, changed, invalidated):
+        """Notify D-Bus clients of changes to watcher properties."""
+        pass
+
+
+def main():
+    """Run the D-Bus watcher, Win32 helper and XEmbed proxy for this session."""
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    write_log("SNI host starting on the CDEX session bus")
+    loop = GLib.MainLoop()
+    host = None
+    proxy = None
+    proxy_path = Path("/usr/lib/cdex/xembedsniproxy")
+    proxy_attempts = []
+    proxy_retry_source = None
+    proxy_poll_source = None
+
+    def start_proxy():
+        """Start one XEmbed proxy subject to the retry window."""
+        nonlocal proxy_retry_source, proxy
+        proxy_retry_source = None
+        if host is None or host.stopping or proxy is not None:
+            return GLib.SOURCE_REMOVE
+        now = time.monotonic()
+        proxy_attempts[:] = [stamp for stamp in proxy_attempts
+                             if now - stamp < PROXY_RETRY_WINDOW]
+        if len(proxy_attempts) >= PROXY_RETRY_LIMIT:
+            write_log("XEmbed proxy exceeded five starts in 60 seconds; retrying later")
+            proxy_retry_source = GLib.timeout_add_seconds(60, start_proxy)
+            return GLib.SOURCE_REMOVE
+        proxy_attempts.append(now)
+        try:
+            proxy = subprocess.Popen([str(proxy_path)])
+            write_log(f"Started XEmbed proxy: pid={proxy.pid}")
+            return GLib.SOURCE_CONTINUE
+        except OSError as error:
+            write_log(f"Could not start XEmbed proxy: {error}")
+            delay = min(2 ** (len(proxy_attempts) - 1), 30)
+            proxy_retry_source = GLib.timeout_add_seconds(delay, start_proxy)
+            return GLib.SOURCE_REMOVE
+
+    def poll_proxy():
+        """Notice a proxy exit and schedule its restart with backoff."""
+        nonlocal proxy, proxy_retry_source
+        if proxy is None:
+            return GLib.SOURCE_CONTINUE
+        status = proxy.poll()
+        if status is None:
+            return GLib.SOURCE_CONTINUE
+        write_log(f"XEmbed proxy exited with status {status}")
+        proxy = None
+        delay = min(2 ** max(0, len(proxy_attempts) - 1), 30)
+        if proxy_retry_source is None:
+            proxy_retry_source = GLib.timeout_add_seconds(delay, start_proxy)
+        return GLib.SOURCE_CONTINUE
+
+    def shutdown():
+        """Cancel pending starts and stop the proxy and helper before exiting."""
+        nonlocal proxy
+        if host is not None:
+            if host.stopping:
+                return GLib.SOURCE_REMOVE
+            host.stopping = True
+            for source_name in ("helper_startup_source", "helper_retry_source"):
+                source = getattr(host, source_name)
+                if source is not None:
+                    GLib.source_remove(source)
+                    setattr(host, source_name, None)
+        for source in (proxy_retry_source, proxy_poll_source):
+            if source is not None:
+                GLib.source_remove(source)
+        proxy_retry_source = None
+        proxy_poll_source = None
+        if proxy and proxy.poll() is None:
+            proxy.terminate()
+            try:
+                proxy.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proxy.kill()
+                proxy.wait()
+        if host and host.helper:
+            try:
+                host.helper.stdin.close()
+            except OSError:
+                pass
+            try:
+                host.helper.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                host.helper.terminate()
+                try:
+                    host.helper.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    host.helper.kill()
+                    host.helper.wait()
+        loop.quit()
+        return GLib.SOURCE_REMOVE
+
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, shutdown)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, shutdown)
+
+    try:
+        host = StatusNotifierHost(bus)
+    except dbus.exceptions.NameExistsException as error:
+        write_log(f"Cannot start SNI watcher: {error}")
+        return 1
+    if proxy_path.is_file() and os.access(proxy_path, os.X_OK):
+        start_proxy()
+        proxy_poll_source = GLib.timeout_add_seconds(1, poll_proxy)
+    else:
+        write_log(f"XEmbed proxy is unavailable: {proxy_path}")
+
+    try:
+        loop.run()
+    finally:
+        shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -44,6 +44,7 @@ BRIDGE_LAUNCH_REQUEST="$REACTOS_LAUNCH_REQUEST"
 BRIDGE_LOG="$HOME/cdex-taskbar-bridge.log"
 SESSION_LOG="$HOME/reactos-session-start.log"
 bridge_pid=""
+sni_bridge_pid=""
 SPLASH_FD=""
 splash_pid=""
 
@@ -144,11 +145,105 @@ restore_saved_resolution() {
   fi
 }
 
+run_sni_bridge() {
+  local child_pid="" child_pgid="" observed_pgid="" status now attempt sleep_pid
+  local stopping=false
+  local -a restart_times=()
+
+  stop_child_group() {
+    local attempt
+    if [ -n "$child_pgid" ]; then
+      kill -TERM -- "-$child_pgid" 2>/dev/null || true
+      for ((attempt = 0; attempt < 80; attempt++)); do
+        kill -0 -- "-$child_pgid" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -KILL -- "-$child_pgid" 2>/dev/null || true
+    elif [ -n "$child_pid" ]; then
+      kill -TERM "$child_pid" 2>/dev/null || true
+      for ((attempt = 0; attempt < 10; attempt++)); do
+        kill -0 "$child_pid" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -KILL "$child_pid" 2>/dev/null || true
+    fi
+    if [ -n "$child_pid" ]; then
+      wait "$child_pid" 2>/dev/null || true
+    fi
+    child_pid=""
+    child_pgid=""
+  }
+
+  trap 'trap "" TERM INT; stopping=true; stop_child_group' TERM INT
+  set +m
+  while ! $stopping; do
+    setsid /usr/bin/cdex-sni-bridge >>"$HOME/cdex-sni-bridge.log" 2>&1 &
+    child_pid=$!
+    child_pgid=""
+
+    # Do not supervise a process until setsid has made its PID a private PGID.
+    for ((attempt = 0; attempt < 20; attempt++)); do
+      observed_pgid="$(ps -o pgid= -p "$child_pid" 2>/dev/null | tr -d ' ' || true)"
+      if [ "$observed_pgid" = "$child_pid" ]; then
+        child_pgid="$observed_pgid"
+        break
+      fi
+      kill -0 "$child_pid" 2>/dev/null || break
+      $stopping && break
+      sleep 0.05
+    done
+
+    if [ -z "$child_pgid" ]; then
+      if ! $stopping; then
+        printf '%s SNI bridge failed to start in an isolated process group\n' "$(date -Is)" >>"$HOME/cdex-sni-bridge.log"
+      fi
+      stop_child_group
+      status=1
+    elif $stopping; then
+      status=143
+    elif wait "$child_pid"; then
+      status=0
+    else
+      status=$?
+    fi
+
+    # A killed bridge can leave its XEmbed proxy behind in the same group.
+    stop_child_group
+    if $stopping; then
+      return 0
+    fi
+    if [ "$status" -eq 0 ]; then
+      printf '%s SNI bridge exited normally; supervisor stopped\n' "$(date -Is)" >>"$HOME/cdex-sni-bridge.log"
+      return 0
+    fi
+
+    now="$(date +%s)"
+    while [ "${#restart_times[@]}" -gt 0 ] && (( now - restart_times[0] >= 60 )); do
+      restart_times=("${restart_times[@]:1}")
+    done
+    if [ "${#restart_times[@]}" -ge 5 ]; then
+      printf '%s SNI bridge exceeded five restarts in 60 seconds; supervisor stopped\n' "$(date -Is)" >>"$HOME/cdex-sni-bridge.log"
+      return 1
+    fi
+    restart_times+=("$now")
+    printf '%s SNI bridge exited with status %s; retrying in one second (%s/5)\n' \
+      "$(date -Is)" "$status" "${#restart_times[@]}" >>"$HOME/cdex-sni-bridge.log"
+    sleep 1 &
+    sleep_pid=$!
+    wait "$sleep_pid" || true
+  done
+}
+
 cleanup() {
+  if [ -n "$sni_bridge_pid" ]; then
+    kill -TERM "$sni_bridge_pid" >/dev/null 2>&1 || true
+    wait "$sni_bridge_pid" >/dev/null 2>&1 || true
+  fi
   if [ -n "$bridge_pid" ]; then
     kill "$bridge_pid" >/dev/null 2>&1 || true
   fi
 }
+
 trap cleanup EXIT
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
@@ -350,6 +445,12 @@ log_stage "reactos-explorer-start"
 splash_update 95
 
 wine 'C:\reactos\reactos-explorer.exe' &
+
+if [ -x /usr/bin/cdex-sni-bridge ]; then
+  run_sni_bridge &
+  sni_bridge_pid=$!
+  log_stage "sni-bridge-supervisor-started pid=$sni_bridge_pid"
+fi
 
 stop_splash
 wait "$wm_pid"

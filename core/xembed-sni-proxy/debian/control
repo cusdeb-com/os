@@ -1,0 +1,32 @@
+Source: cdex-xembed
+Section: x11
+Priority: optional
+Maintainer: Artem Lavrukhin <lavryha4590@gmail.com>
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               extra-cmake-modules,
+               libkf6coreaddons-dev,
+               libkf6crash-dev,
+               libkf6dbusaddons-dev,
+               libkf6windowsystem-dev,
+               libx11-dev,
+               libxcb-composite0-dev,
+               libxcb-damage0-dev,
+               libxcb-image0-dev,
+               libxcb-randr0-dev,
+               libxcb-shape0-dev,
+               libxcb-shm0-dev,
+               libxcb-util-dev,
+               libxcb-xfixes0-dev,
+               libxcb1-dev,
+               libxtst-dev,
+               qt6-base-dev
+Standards-Version: 4.7.2
+Homepage: https://invent.kde.org/plasma/plasma-workspace/-/tree/v6.3.6/xembed-sni-proxy
+
+Package: cdex-xembed
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: XEmbed tray icon proxy for CDEX
+ Publishes icons from the legacy X11 system tray as StatusNotifierItems
+ so that the CDEX notification area can display them.
