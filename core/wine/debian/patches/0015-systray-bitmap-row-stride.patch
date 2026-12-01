@@ -1,0 +1,344 @@
+Author: Artem Lavrukhin <lavryha4590@gmail.com>
+Description: Use WORD-aligned scanlines for tray icon bitmaps.
+ Fix Wine-to-tray icon payload sizes row by row for non-WORD widths, and
+ validate the same layout in Wine Explorer.
+Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
+
+--- a/src/dlls/shell32/systray.c
++++ b/src/dlls/shell32/systray.c
+@@ -128,38 +128,49 @@
+ /*************************************************************************
+  * get_bitmap_info Helper function for filling BITMAP structs and calculating buffer size in bits
+  */
+-static void get_bitmap_info( ICONINFO *icon_info, BITMAP *mask, BITMAP *color, LONG *mask_bits, LONG *color_bits )
++static BOOL get_bitmap_info( ICONINFO *icon_info, BITMAP *mask, BITMAP *color, LONG *mask_bits, LONG *color_bits )
+ {
+     if ((icon_info->hbmMask && !GetObjectW( icon_info->hbmMask, sizeof(*mask), mask )) ||
+         (icon_info->hbmColor && !GetObjectW( icon_info->hbmColor, sizeof(*color), color )))
+-    {
+-        if (icon_info->hbmMask) DeleteObject( icon_info->hbmMask );
+-        if (icon_info->hbmColor) DeleteObject( icon_info->hbmColor );
+-        memset( icon_info, 0, sizeof(*icon_info) );
+-        return;
+-    }
++        goto failed;
+ 
+     if (icon_info->hbmMask)
+-        *mask_bits = (mask->bmPlanes * mask->bmWidth * mask->bmHeight * mask->bmBitsPixel + 15) / 16 * 2;
++    {
++        if ((*mask_bits = GetBitmapBits( icon_info->hbmMask, 0, NULL )) <= 0) goto failed;
++    }
+     if (icon_info->hbmColor)
+-        *color_bits = (color->bmPlanes * color->bmWidth * color->bmHeight * color->bmBitsPixel + 15) / 16 * 2;
++    {
++        if ((*color_bits = GetBitmapBits( icon_info->hbmColor, 0, NULL )) <= 0) goto failed;
++    }
++    return TRUE;
++
++failed:
++    if (icon_info->hbmMask) DeleteObject( icon_info->hbmMask );
++    if (icon_info->hbmColor) DeleteObject( icon_info->hbmColor );
++    memset( icon_info, 0, sizeof(*icon_info) );
++    *mask_bits = *color_bits = 0;
++    return FALSE;
+ }
+ 
+ 
+ /*************************************************************************
+  * fill_icon_info Helper function for filling struct image metadata and buffer with bitmap data
+  */
+-static void fill_icon_info( const BITMAP *mask, const BITMAP *color, LONG mask_bits, LONG color_bits,
++static BOOL fill_icon_info( const BITMAP *mask, const BITMAP *color, LONG mask_bits, LONG color_bits,
+                             ICONINFO *icon_info, struct notify_data_icon *msg_icon_info, BYTE *image_data_buffer )
+ {
++    BOOL ret = TRUE;
++
+     if (icon_info->hbmColor)
+     {
+         msg_icon_info->width  = color->bmWidth;
+         msg_icon_info->height = color->bmHeight;
+         msg_icon_info->planes = color->bmPlanes;
+         msg_icon_info->bpp    = color->bmBitsPixel;
+-        GetBitmapBits( icon_info->hbmColor, color_bits, image_data_buffer + mask_bits );
++        if (GetBitmapBits( icon_info->hbmColor, color_bits, image_data_buffer + mask_bits ) != color_bits)
++            ret = FALSE;
+         DeleteObject( icon_info->hbmColor );
++        icon_info->hbmColor = 0;
+     }
+     else
+     {
+@@ -169,8 +180,11 @@
+         msg_icon_info->bpp    = 1;
+     }
+ 
+-    GetBitmapBits( icon_info->hbmMask, mask_bits, image_data_buffer );
++    if (GetBitmapBits( icon_info->hbmMask, mask_bits, image_data_buffer ) != mask_bits)
++        ret = FALSE;
+     DeleteObject( icon_info->hbmMask );
++    icon_info->hbmMask = 0;
++    return ret;
+ }
+ 
+ static BOOL notify_icon(HWND tray, DWORD dwMessage, PNOTIFYICONDATAW nid, BOOL bounded_wait)
+@@ -181,6 +195,7 @@
+     ICONINFO icon_info = { 0 }, balloon_icon_info = { 0 };
+     BITMAP mask, color, balloon_mask, balloon_color;
+     LONG mask_size = 0, color_size = 0, balloon_mask_size = 0, balloon_color_size = 0;
++    ULONGLONG packet_size = sizeof(*data);
+     BOOL ret;
+     DWORD_PTR result;
+     DWORD error;
+@@ -221,11 +236,16 @@
+     if ((nid->uFlags & NIF_INFO) && (nid->dwInfoFlags & NIIF_ICONMASK) == NIIF_USER)
+         GetIconInfo( nid->hBalloonIcon, &balloon_icon_info );
+ 
+-    get_bitmap_info( &icon_info, &mask, &color, &mask_size, &color_size );
+-    cds.cbData += mask_size + color_size;
+-
+-    get_bitmap_info( &balloon_icon_info, &balloon_mask, &balloon_color, &balloon_mask_size, &balloon_color_size );
+-    cds.cbData += balloon_mask_size + balloon_color_size;
++    if (!get_bitmap_info( &icon_info, &mask, &color, &mask_size, &color_size ))
++        goto failed;
++    packet_size += (ULONGLONG)mask_size + color_size;
++
++    if (!get_bitmap_info( &balloon_icon_info, &balloon_mask, &balloon_color,
++                          &balloon_mask_size, &balloon_color_size ))
++        goto failed;
++    packet_size += (ULONGLONG)balloon_mask_size + balloon_color_size;
++    if (packet_size > MAXDWORD) goto failed;
++    cds.cbData = (DWORD)packet_size;
+ 
+     if (cds.cbData > sizeof(*data))
+     {
+@@ -247,15 +267,17 @@
+ 
+         if (icon_info.hbmMask)
+         {
+-            fill_icon_info( &mask, &color, mask_size, color_size, &icon_info, &data->icon_info, buffer );
++            if (!fill_icon_info( &mask, &color, mask_size, color_size,
++                                 &icon_info, &data->icon_info, buffer ))
++                goto failed;
+             buffer += mask_size + color_size;
+         }
+ 
+         if (balloon_icon_info.hbmMask)
+         {
+-            fill_icon_info( &balloon_mask, &balloon_color, balloon_mask_size, balloon_color_size,
+-                            &balloon_icon_info, &data->balloon_icon_info, buffer );
+-            buffer += mask_size + color_size;
++            if (!fill_icon_info( &balloon_mask, &balloon_color, balloon_mask_size, balloon_color_size,
++                                 &balloon_icon_info, &data->balloon_icon_info, buffer ))
++                goto failed;
+         }
+     }
+ 
+@@ -285,6 +307,7 @@
+     /* FIXME: balloon icon */
+ 
+     cds.lpData = data;
++    /* Keep a hung shell from blocking the CDEX helper's protocol loop. */
+     if (bounded_wait)
+     {
+         SetLastError(ERROR_SUCCESS);
+@@ -309,6 +332,15 @@
+     if (data != &data_buffer) free(data);
+     SetLastError(error);
+     return ret;
++
++failed:
++    if (icon_info.hbmMask) DeleteObject( icon_info.hbmMask );
++    if (icon_info.hbmColor) DeleteObject( icon_info.hbmColor );
++    if (balloon_icon_info.hbmMask) DeleteObject( balloon_icon_info.hbmMask );
++    if (balloon_icon_info.hbmColor) DeleteObject( balloon_icon_info.hbmColor );
++    if (data != &data_buffer) free(data);
++    SetLastError(E_FAIL);
++    return FALSE;
+ }
+ 
+ /*************************************************************************
+--- a/src/dlls/shell32/tests/systray.c
++++ b/src/dlls/shell32/tests/systray.c
+@@ -29,6 +29,28 @@
+ static BOOL (WINAPI *pShell_NotifyIconW)(DWORD,PNOTIFYICONDATAW);
+ static HWND explicit_target;
+ static unsigned int target_messages, other_messages;
++static BOOL check_24x24_payload;
++
++struct test_notify_data_icon
++{
++    UINT width, height, planes, bpp;
++};
++
++struct test_notify_data
++{
++    LONG hWnd;
++    UINT uID, uFlags, uCallbackMessage;
++    struct test_notify_data_icon icon_info;
++    WCHAR szTip[128];
++    DWORD dwState, dwStateMask;
++    WCHAR szInfo[256];
++    union { UINT uTimeout, uVersion; } u;
++    WCHAR szInfoTitle[64];
++    DWORD dwInfoFlags;
++    GUID guidItem;
++    struct test_notify_data_icon balloon_icon_info;
++    BYTE icon_data[1];
++};
+ 
+ static LRESULT CALLBACK explicit_tray_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+ {
+@@ -37,6 +59,20 @@
+         const COPYDATASTRUCT *data = (const COPYDATASTRUCT *)lparam;
+         ok(data && data->dwData == NIM_ADD, "Unexpected notification\n");
+         ok((HWND)wparam == hMainWnd, "Unexpected notification owner %p\n", (HWND)wparam);
++        if (check_24x24_payload)
++        {
++            ok(data && data->lpData, "Missing 24x24 payload\n");
++            if (data && data->lpData)
++            {
++                const struct test_notify_data *notify = data->lpData;
++                ok(notify->icon_info.width == 24 && notify->icon_info.height == 24,
++                   "Unexpected icon size %ux%u\n", notify->icon_info.width, notify->icon_info.height);
++                ok(notify->icon_info.planes == 1 && notify->icon_info.bpp == 32,
++                   "Unexpected bitmap format %u planes, %u bpp\n", notify->icon_info.planes, notify->icon_info.bpp);
++                ok(data->cbData == FIELD_OFFSET(struct test_notify_data, icon_data) + 96 + 24 * 24 * 4,
++                   "Unexpected 24x24 payload size %lu\n", data->cbData);
++            }
++        }
+         if (hwnd == explicit_target) target_messages++;
+         else other_messages++;
+         return TRUE;
+@@ -63,11 +99,27 @@
+     ok(other && explicit_target, "Could not create test windows\n");
+     if (other && explicit_target)
+     {
++        BYTE and_bits[96] = {0}, xor_bits[24 * 24 * 4] = {0};
++        HICON icon;
++
+         data.cbSize = sizeof(data);
+         data.hWnd = hMainWnd;
+         ok(notify(explicit_target, NIM_ADD, &data), "Notification failed\n");
+         ok(target_messages == 1 && !other_messages, "Received %u target and %u other messages\n",
+            target_messages, other_messages);
++
++        icon = CreateIcon(GetModuleHandleW(NULL), 24, 24, 1, 32, and_bits, xor_bits);
++        ok(icon != NULL, "Could not create 24x24 test icon\n");
++        if (icon)
++        {
++            data.uID = 2;
++            data.uFlags = NIF_ICON;
++            data.hIcon = icon;
++            check_24x24_payload = TRUE;
++            ok(notify(explicit_target, NIM_ADD, &data), "24x24 icon notification failed\n");
++            check_24x24_payload = FALSE;
++            DestroyIcon(icon);
++        }
+         ok(!notify(NULL, NIM_ADD, &data), "Accepted a missing target\n");
+     }
+     if (other) DestroyWindow(other);
+--- a/src/programs/explorer/systray.c
++++ b/src/programs/explorer/systray.c
+@@ -843,6 +843,26 @@
+     }
+ }
+ 
++static BOOL get_icon_data_size(const struct notify_data_icon *info, SIZE_T *mask_size, SIZE_T *color_size)
++{
++    ULONGLONG mask_stride, color_stride, mask_bytes, color_bytes;
++
++    if (!info->width || !info->height || info->width > 512 || info->height > 512 ||
++        !info->planes || info->planes > 255 || !info->bpp || info->bpp > 255)
++        return FALSE;
++
++    mask_stride = ((ULONGLONG)info->width + 15) / 16 * 2;
++    color_stride = ((ULONGLONG)info->width * info->planes * info->bpp + 15) / 16 * 2;
++    mask_bytes = mask_stride * info->height;
++    color_bytes = color_stride * info->height;
++    if (mask_bytes + color_bytes > 32 * 1024 * 1024)
++        return FALSE;
++
++    *mask_size = mask_bytes;
++    *color_size = color_bytes;
++    return TRUE;
++}
++
+ static BOOL handle_incoming(HWND hwndSource, COPYDATASTRUCT *cds)
+ {
+     struct icon *icon = NULL;
+@@ -875,38 +895,54 @@
+      * icon handles */
+     if (nid.uFlags & NIF_ICON)
+     {
+-        LONG cbMaskBits;
+-        LONG cbColourBits;
+-
+-        cbMaskBits = (data->icon_info.width * data->icon_info.height + 15) / 16 * 2;
+-        cbColourBits = (data->icon_info.planes * data->icon_info.width * data->icon_info.height * data->icon_info.bpp + 15) / 16 * 2;
+-
+-        if (cds->cbData < sizeof(*data) + cbMaskBits + cbColourBits)
++        if (!data->icon_info.width && !data->icon_info.height &&
++            !data->icon_info.planes && !data->icon_info.bpp)
+         {
+-            ERR( "buffer underflow\n" );
+-            return FALSE;
++            nid.uFlags &= ~NIF_ICON;
++        }
++        else
++        {
++            SIZE_T cbMaskBits;
++            SIZE_T cbColourBits;
++
++            if (!get_icon_data_size(&data->icon_info, &cbMaskBits, &cbColourBits) ||
++                cds->cbData < sizeof(*data) + cbMaskBits + cbColourBits)
++            {
++                ERR( "buffer underflow\n" );
++                return FALSE;
++            }
++            nid.hIcon = CreateIcon(NULL, data->icon_info.width, data->icon_info.height,
++                                   data->icon_info.planes, data->icon_info.bpp,
++                                   icon_data, icon_data + cbMaskBits);
++            icon_data += cbMaskBits + cbColourBits;
+         }
+-        nid.hIcon = CreateIcon(NULL, data->icon_info.width, data->icon_info.height, data->icon_info.planes, data->icon_info.bpp,
+-                               icon_data, icon_data + cbMaskBits);
+-        icon_data += cbMaskBits + cbColourBits;
+     }
+ 
+     if ((nid.uFlags & NIF_INFO) && (nid.dwInfoFlags & NIIF_ICONMASK) == NIIF_USER)
+     {
+         /* Balloon icon */
+-        LONG cbMaskBits;
+-        LONG cbColourBits;
+-
+-        cbMaskBits = (data->balloon_icon_info.width * data->balloon_icon_info.height + 15) / 16 * 2;
+-        cbColourBits = (data->balloon_icon_info.planes * data->balloon_icon_info.width * data->balloon_icon_info.height * data->balloon_icon_info.bpp + 15) / 16 * 2;
++        SIZE_T cbMaskBits;
++        SIZE_T cbColourBits;
+ 
+-        if (cds->cbData < ((char*)icon_data - (char*)data) + cbMaskBits + cbColourBits)
++        if (data->balloon_icon_info.width || data->balloon_icon_info.height ||
++            data->balloon_icon_info.planes || data->balloon_icon_info.bpp)
+         {
+-            ERR( "buffer underflow\n" );
+-            return FALSE;
++            if (!get_icon_data_size(&data->balloon_icon_info, &cbMaskBits, &cbColourBits) ||
++                cds->cbData < (SIZE_T)((char*)icon_data - (char*)data) + cbMaskBits + cbColourBits)
++            {
++                ERR( "invalid balloon icon data\n" );
++                if (nid.hIcon) DestroyIcon( nid.hIcon );
++                return FALSE;
++            }
++            nid.hBalloonIcon = CreateIcon(NULL, data->balloon_icon_info.width, data->balloon_icon_info.height,
++                                          data->balloon_icon_info.planes, data->balloon_icon_info.bpp,
++                                          icon_data, icon_data + cbMaskBits);
++            if (!nid.hBalloonIcon)
++            {
++                if (nid.hIcon) DestroyIcon( nid.hIcon );
++                return FALSE;
++            }
+         }
+-        nid.hBalloonIcon = CreateIcon(NULL, data->balloon_icon_info.width, data->balloon_icon_info.height, data->balloon_icon_info.planes, data->balloon_icon_info.bpp,
+-                                      icon_data, icon_data + cbMaskBits);
+     }
+     /* try forwarding to the display driver first */
+     if (cds->dwData == NIM_ADD || !(icon = get_icon( nid.hWnd, nid.uID )))

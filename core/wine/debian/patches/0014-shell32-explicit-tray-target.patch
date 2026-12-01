@@ -1,0 +1,173 @@
+Author: Artem Lavrukhin <lavryha4590@gmail.com>
+Description: Allow CDEX to send tray notifications to a selected window.
+ Reuse Wine notification serialization without a second tray lookup, so the
+ CDEX SNI host cannot inadvertently send icons to the Wine tray.
+Last-Modified: Tue, 24 Nov 2026 00:00:00 +0300
+
+--- a/src/dlls/shell32/shell32.spec
++++ b/src/dlls/shell32/shell32.spec
+@@ -463,6 +463,7 @@
+ @ stdcall Shell_NotifyIcon(long ptr) Shell_NotifyIconA
+ @ stdcall Shell_NotifyIconA(long ptr)
+ @ stdcall Shell_NotifyIconW(long ptr)
++@ stdcall wine_notify_icon_to_tray(ptr long ptr)
+ @ stdcall Shell_NotifyIconGetRect(ptr ptr)
+ @ stdcall -private StrChrA(str long) shlwapi.StrChrA
+ @ stdcall -private StrChrIA(str long) shlwapi.StrChrIA
+--- a/src/dlls/shell32/systray.c
++++ b/src/dlls/shell32/systray.c
+@@ -173,12 +173,8 @@
+     DeleteObject( icon_info->hbmMask );
+ }
+ 
+-/*************************************************************************
+- * Shell_NotifyIconW			[SHELL32.298]
+- */
+-BOOL WINAPI Shell_NotifyIconW(DWORD dwMessage, PNOTIFYICONDATAW nid)
++static BOOL notify_icon(HWND tray, DWORD dwMessage, PNOTIFYICONDATAW nid, BOOL bounded_wait)
+ {
+-    HWND tray;
+     COPYDATASTRUCT cds;
+     struct notify_data data_buffer;
+     struct notify_data *data = &data_buffer;
+@@ -186,6 +182,8 @@
+     BITMAP mask, color, balloon_mask, balloon_color;
+     LONG mask_size = 0, color_size = 0, balloon_mask_size = 0, balloon_color_size = 0;
+     BOOL ret;
++    DWORD_PTR result;
++    DWORD error;
+ 
+     TRACE("dwMessage = %ld, nid->cbSize=%ld\n", dwMessage, nid->cbSize);
+ 
+@@ -201,10 +199,10 @@
+             nid->cbSize, NOTIFYICONDATAW_V1_SIZE);
+         CopyMemory(&newNid, nid, NOTIFYICONDATAW_V1_SIZE);
+         newNid.cbSize = NOTIFYICONDATAW_V1_SIZE;
+-        return Shell_NotifyIconW(dwMessage, &newNid);
++        return notify_icon(tray, dwMessage, &newNid, bounded_wait);
+     }
+ 
+-    tray = FindWindowExW(0, NULL, L"Shell_TrayWnd", NULL);
++    if (!tray) tray = FindWindowExW(0, NULL, L"Shell_TrayWnd", NULL);
+     if (!tray)
+     {
+         SetLastError(E_FAIL);
+@@ -287,13 +285,52 @@
+     /* FIXME: balloon icon */
+ 
+     cds.lpData = data;
+-    ret = SendMessageW(tray, WM_COPYDATA, (WPARAM)nid->hWnd, (LPARAM)&cds);
++    if (bounded_wait)
++    {
++        SetLastError(ERROR_SUCCESS);
++        if (SendMessageTimeoutW(tray, WM_COPYDATA, (WPARAM)nid->hWnd, (LPARAM)&cds,
++                                SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &result))
++        {
++            ret = !!result;
++            error = ERROR_SUCCESS;
++        }
++        else
++        {
++            ret = FALSE;
++            error = GetLastError();
++            if (!error) error = ERROR_GEN_FAILURE;
++        }
++    }
++    else
++    {
++        ret = SendMessageW(tray, WM_COPYDATA, (WPARAM)nid->hWnd, (LPARAM)&cds);
++        error = ret ? S_OK : E_FAIL;
++    }
+     if (data != &data_buffer) free(data);
+-    SetLastError(ret ? S_OK : E_FAIL);
++    SetLastError(error);
+     return ret;
+ }
+ 
+ /*************************************************************************
++ * Shell_NotifyIconW			[SHELL32.298]
++ */
++BOOL WINAPI Shell_NotifyIconW(DWORD dwMessage, PNOTIFYICONDATAW nid)
++{
++    return notify_icon(NULL, dwMessage, nid, FALSE);
++}
++
++/* A FALSE reply with ERROR_SUCCESS means the tray rejected the request. */
++BOOL WINAPI wine_notify_icon_to_tray(HWND tray, DWORD message, PNOTIFYICONDATAW nid)
++{
++    if (!tray || !nid)
++    {
++        SetLastError(ERROR_INVALID_PARAMETER);
++        return FALSE;
++    }
++    return notify_icon(tray, message, nid, TRUE);
++}
++
++/*************************************************************************
+  * Shell_NotifyIconGetRect		[SHELL32.@]
+  */
+ HRESULT WINAPI Shell_NotifyIconGetRect(const NOTIFYICONIDENTIFIER* identifier, RECT* icon_location)
+--- a/src/dlls/shell32/tests/systray.c
++++ b/src/dlls/shell32/tests/systray.c
+@@ -27,6 +27,53 @@
+ 
+ static HWND hMainWnd;
+ static BOOL (WINAPI *pShell_NotifyIconW)(DWORD,PNOTIFYICONDATAW);
++static HWND explicit_target;
++static unsigned int target_messages, other_messages;
++
++static LRESULT CALLBACK explicit_tray_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
++{
++    if (message == WM_COPYDATA)
++    {
++        const COPYDATASTRUCT *data = (const COPYDATASTRUCT *)lparam;
++        ok(data && data->dwData == NIM_ADD, "Unexpected notification\n");
++        ok((HWND)wparam == hMainWnd, "Unexpected notification owner %p\n", (HWND)wparam);
++        if (hwnd == explicit_target) target_messages++;
++        else other_messages++;
++        return TRUE;
++    }
++    return DefWindowProcW(hwnd, message, wparam, lparam);
++}
++
++static void test_explicit_tray(HMODULE shell32)
++{
++    BOOL (WINAPI *notify)(HWND, DWORD, PNOTIFYICONDATAW);
++    NOTIFYICONDATAW data = {0};
++    WNDCLASSW cls = {0};
++    HWND other;
++
++    notify = (void *)GetProcAddress(shell32, "wine_notify_icon_to_tray");
++    if (!notify) { win_skip("CDEX tray interface not available\n"); return; }
++
++    cls.lpfnWndProc = explicit_tray_proc;
++    cls.hInstance = GetModuleHandleW(NULL);
++    cls.lpszClassName = L"WineExplicitTrayTest";
++    ok(RegisterClassW(&cls), "Could not register test window class\n");
++    other = CreateWindowW(cls.lpszClassName, L"other", 0, 0, 0, 0, 0, NULL, NULL, cls.hInstance, NULL);
++    explicit_target = CreateWindowW(cls.lpszClassName, L"target", 0, 0, 0, 0, 0, NULL, NULL, cls.hInstance, NULL);
++    ok(other && explicit_target, "Could not create test windows\n");
++    if (other && explicit_target)
++    {
++        data.cbSize = sizeof(data);
++        data.hWnd = hMainWnd;
++        ok(notify(explicit_target, NIM_ADD, &data), "Notification failed\n");
++        ok(target_messages == 1 && !other_messages, "Received %u target and %u other messages\n",
++           target_messages, other_messages);
++        ok(!notify(NULL, NIM_ADD, &data), "Accepted a missing target\n");
++    }
++    if (other) DestroyWindow(other);
++    if (explicit_target) DestroyWindow(explicit_target);
++    UnregisterClassW(cls.lpszClassName, cls.hInstance);
++}
+ 
+ static void test_cbsize(void)
+ {
+@@ -118,6 +165,7 @@
+     ShowWindow(hMainWnd, SW_SHOW);
+ 
+     test_cbsize();
++    test_explicit_tray(hshell32);
+ 
+     PostQuitMessage(0);
+     while(GetMessageA(&msg,0,0,0)) {

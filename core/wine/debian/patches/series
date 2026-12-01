@@ -10,3 +10,6 @@
 0010-win32u-no-winlogo-icon-fallback.patch
 0011-winex11-adopt-host-rect-on-maximize.patch
 0012-ntdll-sxs-com-server-path.patch
+0013-comctl32-imagelist-alpha-flags.patch
+0014-shell32-explicit-tray-target.patch
+0015-systray-bitmap-row-stride.patch

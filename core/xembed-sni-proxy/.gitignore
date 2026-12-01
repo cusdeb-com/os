@@ -1,0 +1,8 @@
+/.xembed-build/
+/debian/.debhelper/
+/debian/cdex-xembed/
+/debian/cdex-xembed.*.debhelper
+/debian/cdex-xembed.debhelper.log
+/debian/cdex-xembed.substvars
+/debian/debhelper-build-stamp
+/debian/files

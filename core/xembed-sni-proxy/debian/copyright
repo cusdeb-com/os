@@ -1,0 +1,49 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Plasma Workspace XEmbed SNI Proxy
+Source: https://invent.kde.org/plasma/plasma-workspace
+
+Files: *
+Copyright: 2026 CusDeb OS contributors
+License: GPL-2.0-or-later
+
+Files: src/xembed-sni-proxy/*.xml
+Copyright: KDE Plasma contributors
+License: GPL-2.0-or-later
+
+Files: src/xembed-sni-proxy/fdoselectionmanager.*
+       src/xembed-sni-proxy/main.cpp
+       src/xembed-sni-proxy/sniproxy.*
+       src/xembed-sni-proxy/xtestsender.*
+Copyright: 2015, 2017 David Edmundson
+           2019 Konrad Materka
+License: LGPL-2.1-or-later
+
+Files: src/c_ptr.h
+Copyright: 2022 Xaver Hugl
+License: LGPL-2.1-or-later
+
+Files: src/xembed-sni-proxy/xcbutils.h
+Copyright: 2012, 2013 Martin Graesslin
+           2015 David Edmundson
+License: GPL-2.0-or-later
+
+Files: src/xembed-sni-proxy/snidbus.*
+Copyright: 2009 Marco Martin
+           2015 David Edmundson
+License: GPL-2.0-only or GPL-3.0-only or LicenseRef-KDE-Accepted-GPL
+
+License: LGPL-2.1-or-later
+ The full text is in /usr/share/common-licenses/LGPL-2.1.
+
+License: GPL-2.0-or-later
+ The full text of version 2 is in /usr/share/common-licenses/GPL-2.
+
+License: GPL-2.0-only
+ The full text is in /usr/share/common-licenses/GPL-2.
+
+License: GPL-3.0-only
+ The full text is in /usr/share/common-licenses/GPL-3.
+
+License: LicenseRef-KDE-Accepted-GPL
+ The additional upstream license option is described in
+ /usr/share/doc/cdex-xembed/LicenseRef-KDE-Accepted-GPL.txt.

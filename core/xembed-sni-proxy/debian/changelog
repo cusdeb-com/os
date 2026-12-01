@@ -1,0 +1,5 @@
+cdex-xembed (6.3.6-0cd) trixie; urgency=medium
+
+  * Package the Plasma 6.3.6 XEmbed proxy separately from the desktop.
+
+ -- Artem Lavrukhin <lavryha4590@gmail.com>  Wed, 25 Nov 2026 14:29:27 +0300
