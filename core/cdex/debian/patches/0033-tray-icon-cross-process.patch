@@ -11,7 +11,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
 
 --- a/src/base/shell/explorer/syspager.cpp
 +++ b/src/base/shell/explorer/syspager.cpp
-@@ -20,6 +20,7 @@
+@@ -20,13 +20,20 @@
   */
  
  #include "precomp.h"
@@ -19,7 +19,12 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  
  #define BALLOON_MAXWIDTH 340
  
-@@ -27,6 +28,7 @@
++static INT GetTrayButtonWidth()
++{
++    return MulDiv(GetSystemMetrics(SM_CXSMICON), 21, 16);
++}
++
+ struct InternalIconData : NOTIFYICONDATA
  {
      // Must keep a separate copy since the original is unioned with uTimeout.
      UINT uVersionCopy;
@@ -27,7 +32,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  };
  
  struct IconWatcherData
-@@ -151,6 +153,7 @@
+@@ -151,6 +158,7 @@
      int m_VisibleButtonCount;
  
      CBalloonQueue * m_BalloonQueue;
@@ -35,7 +40,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  
  public:
      CNotifyToolbar();
-@@ -159,17 +162,22 @@
+@@ -159,17 +167,22 @@
      int GetVisibleButtonCount();
      int FindItem(IN HWND hWnd, IN UINT uID, InternalIconData ** pdata);
      int FindExistingSharedIcon(HICON handle);
@@ -61,7 +66,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      VOID SendMouseEvent(IN WORD wIndex, IN UINT uMsg, IN WPARAM wParam);
      LRESULT OnMouseEvent(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
      LRESULT OnTooltipShow(INT uCode, LPNMHDR hdr, BOOL& bHandled);
-@@ -178,6 +186,9 @@
+@@ -178,6 +191,9 @@
      BEGIN_MSG_MAP(CNotifyToolbar)
          MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
          MESSAGE_HANDLER(WM_CONTEXTMENU, OnCtxMenu)
@@ -71,7 +76,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
          MESSAGE_RANGE_HANDLER(WM_MOUSEFIRST, WM_MOUSELAST, OnMouseEvent)
          NOTIFY_CODE_HANDLER(TTN_SHOW, OnTooltipShow)
      END_MSG_MAP()
-@@ -243,7 +254,7 @@
+@@ -243,7 +259,7 @@
          COM_INTERFACE_ENTRY_IID(IID_IOleWindow, IOleWindow)
      END_COM_MAP()
  
@@ -80,7 +85,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      void GetSize(IN BOOL IsHorizontal, IN PSIZE size);
  
      DECLARE_WND_CLASS_EX(szSysPagerWndClass, CS_DBLCLKS, COLOR_3DFACE)
-@@ -669,7 +680,8 @@
+@@ -669,7 +685,8 @@
  CNotifyToolbar::CNotifyToolbar() :
      m_ImageList(NULL),
      m_VisibleButtonCount(0),
@@ -90,7 +95,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  {
  }
  
-@@ -719,7 +731,7 @@
+@@ -719,7 +736,7 @@
      return -1;
  }
  
@@ -99,7 +104,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  {
      TBBUTTON tbBtn = { 0 };
      InternalIconData * notifyItem;
-@@ -744,12 +756,25 @@
+@@ -744,12 +761,25 @@
  
      notifyItem->hWnd = iconData->hWnd;
      notifyItem->uID = iconData->uID;
@@ -126,7 +131,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      tbBtn.iBitmap = -1;
  
      if (iconData->uFlags & NIF_STATE)
-@@ -765,7 +790,7 @@
+@@ -765,7 +795,7 @@
      if (iconData->uFlags & NIF_ICON)
      {
          notifyItem->hIcon = iconData->hIcon;
@@ -135,7 +140,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
          if (hasSharedIcon)
          {
              INT iIcon = FindExistingSharedIcon(notifyItem->hIcon);
-@@ -779,6 +804,12 @@
+@@ -779,6 +809,12 @@
          else
          {
              tbBtn.iBitmap = ImageList_AddIcon(m_ImageList, notifyItem->hIcon);
@@ -148,7 +153,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
          }
      }
  
-@@ -805,7 +836,7 @@
+@@ -805,10 +841,15 @@
          m_VisibleButtonCount++;
      }
  
@@ -157,7 +162,15 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  
      CToolbar::AddButton(&tbBtn);
      SetButtonSize(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-@@ -828,12 +859,19 @@
++    TBBUTTONINFO tbbi = { 0 };
++    tbbi.cbSize = sizeof(tbbi);
++    tbbi.dwMask = TBIF_BYINDEX | TBIF_SIZE;
++    tbbi.cx = GetTrayButtonWidth();
++    SetButtonInfo(GetButtonCount() - 1, &tbbi);
+ 
+     if (iconData->uFlags & NIF_INFO)
+     {
+@@ -828,12 +869,19 @@
          return FALSE;
      }
  
@@ -178,7 +191,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      // We can not store the version in the uVersion field, because it's union'd with uTimeout,
      // which we also need to keep track of.
      notifyItem->uVersionCopy = iconData->uVersion;
-@@ -841,7 +879,7 @@
+@@ -841,7 +889,7 @@
      return TRUE;
  }
  
@@ -187,7 +200,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  {
      InternalIconData * notifyItem;
      TBBUTTONINFO tbbi = { 0 };
-@@ -857,7 +895,7 @@
+@@ -857,7 +905,7 @@
      if (index < 0)
      {
          WARN("Icon %d from hWnd %08x DOES NOT EXIST!\n", iconData->uID, iconData->hWnd);
@@ -196,7 +209,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      }
  
      TBBUTTON btn;
-@@ -865,8 +903,17 @@
+@@ -865,8 +913,17 @@
      int oldIconIndex = btn.iBitmap;
  
      tbbi.cbSize = sizeof(tbbi);
@@ -216,7 +229,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  
      if (iconData->uFlags & NIF_STATE)
      {
-@@ -897,15 +944,19 @@
+@@ -897,15 +954,19 @@
  
      if (iconData->uFlags & NIF_ICON)
      {
@@ -237,7 +250,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
              }
              else
              {
-@@ -914,9 +965,17 @@
+@@ -914,9 +975,17 @@
          }
          else
          {
@@ -256,7 +269,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
          }
      }
  
-@@ -934,7 +993,7 @@
+@@ -934,7 +1003,7 @@
          notifyItem->uTimeout = iconData->uTimeout;
      }
  
@@ -265,7 +278,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  
      SetButtonInfo(index, &tbbi);
  
-@@ -990,8 +1049,12 @@
+@@ -990,8 +1059,12 @@
          }
      }
  
@@ -278,7 +291,17 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      DeleteButton(index);
  
      delete notifyItem;
-@@ -1035,6 +1098,18 @@
+@@ -1026,7 +1099,8 @@
+         INT iIcon = hasSharedIcon ? FindExistingSharedIcon(data->hIcon) : -1;
+         if (iIcon < 0)
+             iIcon = ImageList_AddIcon(iml, data->hIcon);
+-        TBBUTTONINFO tbbi = { sizeof(tbbi), TBIF_BYINDEX | TBIF_IMAGE, 0, iIcon};
++        TBBUTTONINFO tbbi = { sizeof(tbbi), TBIF_BYINDEX | TBIF_IMAGE | TBIF_SIZE, 0, iIcon};
++        tbbi.cx = GetTrayButtonWidth();
+         SetButtonInfo(i, &tbbi);
+     }
+ 
+@@ -1035,6 +1109,18 @@
  
  LRESULT CNotifyToolbar::OnDestroy(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
  {
@@ -297,7 +320,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      if (m_ImageList)
      {
          ImageList_Destroy(m_ImageList);
-@@ -1066,10 +1141,10 @@
+@@ -1066,10 +1152,10 @@
      if (notifyItem->uVersionCopy >= NOTIFYICON_VERSION)
      {
          /* Transmit the WM_CONTEXTMENU message if the notification icon supports it */
@@ -312,7 +335,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      }
      else if (lParam == -1)
      {
-@@ -1079,20 +1154,14 @@
+@@ -1079,20 +1165,14 @@
           * not needed if the message came from the mouse because in this
           * case the right-click mouse messages were already sent together.
           */
@@ -336,7 +359,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  {
      if (!::IsWindow(notifyItem->hWnd))
      {
-@@ -1109,25 +1178,84 @@
+@@ -1109,25 +1189,84 @@
          return true;
      }
  
@@ -358,7 +381,9 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
 +    ::PostMessage(notifyItem->hWnd, notifyItem->uCallbackMessage, callbackWParam, callbackLParam);
 +    return false;
 +}
-+
+ 
+-    if (pid == GetCurrentProcessId() ||
+-        (uMsg >= WM_MOUSEFIRST && uMsg <= WM_MOUSELAST))
 +POINT CNotifyToolbar::GetIconPosition(int index)
 +{
 +    RECT rect = {0};
@@ -367,9 +392,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
 +    ClientToScreen(&point);
 +    return point;
 +}
- 
--    if (pid == GetCurrentProcessId() ||
--        (uMsg >= WM_MOUSEFIRST && uMsg <= WM_MOUSELAST))
++
 +void CNotifyToolbar::SendSelectEvent(int index, BOOL keyboard)
 +{
 +    if (index < 0 || index >= GetButtonCount())
@@ -435,7 +458,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  }
  
  VOID CNotifyToolbar::SendMouseEvent(IN WORD wIndex, IN UINT uMsg, IN WPARAM wParam)
-@@ -1166,6 +1294,13 @@
+@@ -1166,6 +1305,13 @@
      POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
      INT iBtn = HitTest(&pt);
  
@@ -449,7 +472,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      if (iBtn >= 0)
      {
          SendMouseEvent(iBtn, uMsg, wParam);
-@@ -1178,7 +1313,8 @@
+@@ -1178,7 +1324,8 @@
  static VOID GetTooltipText(LPARAM data, LPTSTR szTip, DWORD cchTip)
  {
      InternalIconData * notifyItem = reinterpret_cast<InternalIconData *>(data);
@@ -459,7 +482,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
      {
          StringCchCopy(szTip, cchTip, notifyItem->szTip);
      }
-@@ -1360,7 +1496,7 @@
+@@ -1360,7 +1507,7 @@
      return TRUE;
  }
  
@@ -468,7 +491,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  {
      BOOL ret = FALSE;
  
-@@ -1370,7 +1506,7 @@
+@@ -1370,7 +1517,7 @@
      switch (dwMessage)
      {
      case NIM_ADD:
@@ -477,7 +500,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
          if (ret == TRUE)
          {
              (void)AddIconToWatcher(iconData);
-@@ -1378,7 +1514,17 @@
+@@ -1378,7 +1525,17 @@
          break;
  
      case NIM_MODIFY:
@@ -496,7 +519,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
          break;
  
      case NIM_DELETE:
-@@ -1429,18 +1575,26 @@
+@@ -1429,18 +1586,24 @@
  #else
      INT rows = 0;
      INT columns = 0;
@@ -504,20 +527,18 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
 -    INT cxButton = GetSystemMetrics(SM_CXSMICON) + 2;
 -    if (!g_TaskbarSettings.UseCompactTrayIcons())
 +    DWORD buttonSize = Toolbar.GetButtonSize();
-+    INT cxButton = LOWORD(buttonSize);
++    INT cxButton = GetTrayButtonWidth();
 +    INT cyButton = HIWORD(buttonSize);
-+    BOOL hasButtonSize = (cxButton > 0 && cyButton > 0);
++    BOOL hasButtonSize = (cyButton > 0);
 +
 +    if (!hasButtonSize)
      {
 -        cyButton = MulDiv(GetSystemMetrics(SM_CYSMICON), 3, 2);
 -        cxButton = MulDiv(GetSystemMetrics(SM_CXSMICON), 3, 2);
 +        cyButton = GetSystemMetrics(SM_CYSMICON) + 2;
-+        cxButton = GetSystemMetrics(SM_CXSMICON) + 2;
 +        if (!g_TaskbarSettings.UseCompactTrayIcons())
 +        {
 +            cyButton = MulDiv(GetSystemMetrics(SM_CYSMICON), 3, 2);
-+            cxButton = MulDiv(GetSystemMetrics(SM_CXSMICON), 3, 2);
 +        }
      }
      int VisibleButtonCount = Toolbar.GetVisibleButtonCount();
@@ -529,7 +550,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
              rows = max(size->cy / MulDiv(cyButton, 3, 2), 1);
          else
              rows = max(size->cy / cyButton, 1);
-@@ -1485,43 +1639,11 @@
+@@ -1485,43 +1648,11 @@
      if (HIWORD(wParam) != BN_CLICKED)
          return 0;
  
@@ -575,7 +596,7 @@ Last-Modified: Wed, 25 Nov 2026 20:22:10 +0300
  
      return 0;
  }
-@@ -1577,15 +1699,184 @@
+@@ -1577,15 +1708,184 @@
      return 0;
  }
  
