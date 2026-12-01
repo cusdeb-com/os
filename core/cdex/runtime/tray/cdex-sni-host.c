@@ -1,7 +1,7 @@
 /*
- * Protocol v1 uses newline-delimited ASCII on stdin/stdout.
+ * Protocol v2 uses newline-delimited ASCII on stdin/stdout.
  * Bridge -> host: SET <id> <hex ICO> <hex UTF-8 tooltip> or DELETE <id>.
- * Host -> bridge: HELLO 1, RESULT <SET|DELETE> <id> <0|1>, or
+ * Host -> bridge: HELLO 2 <icon width> <icon height>, RESULT <SET|DELETE> <id> <0|1>, or
  *                 EVENT <id> <CONTEXT|ACTIVATE> <x> <y>.
  * IDs are 1..65535, tooltips are at most 127 UTF-16 units, and each line
  * is at most 16 KiB. stderr is reserved for diagnostics.
@@ -225,7 +225,7 @@ static HICON icon_from_ico(const unsigned char *data, size_t size)
     memcpy(&offset, data + 18, sizeof(offset));
     if (offset > size || bytes > size - offset || !bytes) return NULL;
     return CreateIconFromResourceEx((PBYTE)data + offset, bytes, TRUE, 0x00030000,
-                                    0, 0, LR_DEFAULTSIZE);
+                                    0, 0, 0);
 }
 
 static void handle_command(HWND window, char *line)
@@ -384,7 +384,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
     thread = CreateThread(NULL, 0, read_commands, window, 0, NULL);
     if (!thread) return 3;
     CloseHandle(thread);
-    printf("HELLO 1\n");
+    printf("HELLO 2 %d %d\n", GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
     fflush(stdout);
     while (GetMessageW(&message, NULL, 0, 0) > 0)
     { TranslateMessage(&message); DispatchMessageW(&message); }

@@ -12,7 +12,9 @@ HELPER_RETRY_WINDOW = 60
 MAX_TRAY_ID = 65535
 MAX_SET_LINE_BYTES = 16 * 1024
 MAX_TOOLTIP_UTF16_UNITS = 127
-PROTOCOL_VERSION = 1
+# A 40x40 ICO and the longest tooltip fit in a single hex-encoded SET line.
+MAX_ICON_SIDE = 40
+PROTOCOL_VERSION = 2
 
 
 def recoverable_service_names(preferred, unique, owners):
@@ -129,9 +131,11 @@ def parse_host_message(line):
     if not isinstance(line, str) or "\n" in line.rstrip("\r\n"):
         raise ValueError("expected exactly one protocol line")
     fields = line.strip().split()
-    if len(fields) == 2 and fields[0] == "HELLO":
-        version = int(fields[1])
-        return ("HELLO", version)
+    if len(fields) == 4 and fields[0] == "HELLO":
+        version, width, height = map(int, fields[1:])
+        if width < 1 or height < 1:
+            raise ValueError("HELLO icon dimensions must be positive")
+        return ("HELLO", version, min(width, MAX_ICON_SIDE), min(height, MAX_ICON_SIDE))
     if len(fields) == 4 and fields[0] == "RESULT":
         operation, tray_id, result = fields[1:]
         tray_id = int(tray_id)

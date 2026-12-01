@@ -100,8 +100,9 @@ def _write_saved_items(path, bus_id, items):
                 pass
 
 
-def make_ico(pixmaps):
-    """Encode the nearest valid ARGB32 pixmap as a 32×32 Windows icon."""
+def make_ico(pixmaps, target_size):
+    """Encode a Windows icon at the tray size, preserving aspect ratio and alpha."""
+    target_width, target_height = target_size
     choices = [
         (int(width), int(height), bytes(pixels))
         for width, height, pixels in pixmaps
@@ -114,11 +115,11 @@ def make_ico(pixmaps):
     width, height, argb = min(
         choices,
         key=lambda item: (
-            abs(item[0] - 32) + abs(item[1] - 32),
-            abs(item[0] * item[1] - 1024),
+            item[0] < target_width or item[1] < target_height,
+            abs(item[0] - target_width) + abs(item[1] - target_height),
         ),
     )
-    if (width, height) != (32, 32):
+    if (width, height) != target_size:
         rgba = bytearray()
         for offset in range(0, len(argb), 4):
             alpha, red, green, blue = argb[offset:offset + 4]
@@ -127,16 +128,27 @@ def make_ico(pixmaps):
             GLib.Bytes.new(rgba), GdkPixbuf.Colorspace.RGB, True, 8,
             width, height, width * 4,
         )
-        scaled = pixbuf.scale_simple(32, 32, GdkPixbuf.InterpType.BILINEAR)
+        ratio = min(target_width / width, target_height / height)
+        scaled_width = max(1, round(width * ratio))
+        scaled_height = max(1, round(height * ratio))
+        scaled = pixbuf.scale_simple(scaled_width, scaled_height, GdkPixbuf.InterpType.HYPER)
         if scaled is None:
-            raise ValueError("Could not scale SNI icon to 32x32")
+            raise ValueError("Could not scale SNI icon to the tray size")
+        if (scaled_width, scaled_height) != target_size:
+            canvas = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, target_width, target_height)
+            canvas.fill(0)
+            scaled.copy_area(0, 0, scaled_width, scaled_height, canvas,
+                             (target_width - scaled_width) // 2, (target_height - scaled_height) // 2)
+            scaled = canvas
         pixels = scaled.get_pixels()
+        stride = scaled.get_rowstride()
         argb = bytes(
             channel
-            for offset in range(0, len(pixels), 4)
+            for y in range(target_height)
+            for offset in range(y * stride, y * stride + target_width * 4, 4)
             for channel in (pixels[offset + 3], pixels[offset], pixels[offset + 1], pixels[offset + 2])
         )
-        width = height = 32
+        width, height = target_size
 
     xor = bytearray()
     mask_stride = ((width + 31) // 32) * 4
@@ -227,6 +239,7 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
         self.output_watch = None
         self.stopping = False
         self.helper_ready = False
+        self.icon_size = (16, 16)
         self.helper_startup_source = None
         self.helper_retry_source = None
         self.helper_attempts = []
@@ -371,15 +384,16 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
             pixmaps = properties.get("IconPixmap", [])
             name = str(properties.get("IconName", ""))
             if name:
+                target_width, target_height = self.icon_size
                 theme = Gtk.IconTheme.get_default()
                 theme_path = str(properties.get("IconThemePath", ""))
                 if theme_path and theme_path not in theme.get_search_path():
                     theme.append_search_path(theme_path)
                 try:
                     if os.path.isabs(name):
-                        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(name, 32, 32, True)
+                        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(name, target_width, target_height, True)
                     else:
-                        pixbuf = theme.load_icon(name, 32, 0)
+                        pixbuf = theme.load_icon(name, min(self.icon_size), 0)
                     pixels = pixbuf.add_alpha(False, 0, 0, 0)
                     rgba = pixels.get_pixels()
                     rowstride = pixels.get_rowstride()
@@ -393,7 +407,7 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
                     pixmaps = [(width, height, argb)]
                 except GLib.Error:
                     pass
-            icon = make_ico(pixmaps)
+            icon = make_ico(pixmaps, self.icon_size)
             tooltip = properties.get("ToolTip", ("", [], "", ""))
             title = str(tooltip[2]) or str(properties.get("Title", ""))
             was_ready = item["ready"]
@@ -715,7 +729,10 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
         try:
             message = parse_host_message(line)
             if not self.helper_ready:
-                if message == ("HELLO", PROTOCOL_VERSION):
+                if message[:2] == ("HELLO", PROTOCOL_VERSION):
+                    size = message[2:]
+                    size_changed = size != self.icon_size
+                    self.icon_size = size
                     self.helper_ready = True
                     if self.helper_startup_source is not None:
                         GLib.source_remove(self.helper_startup_source)
@@ -724,7 +741,9 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
                         if item["ready"]:
                             item["last_sent"] = None
                             self._send_item(item, force=True)
-                    write_log(f"Wine tray helper protocol {PROTOCOL_VERSION} ready")
+                            if size_changed:
+                                self._load_item(item["key"])
+                    write_log(f"Wine tray helper protocol {PROTOCOL_VERSION} ready, icons {size[0]}x{size[1]}")
                 else:
                     write_log(f"Wine tray helper protocol mismatch: {message!r}")
                     if self.helper:
