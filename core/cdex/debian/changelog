@@ -1,3 +1,11 @@
+cdex (0.0.17-1cd) trixie; urgency=medium
+
+  * tools/generate_registry_classes.py: keep the open command of the image
+    classes that run the ReactOS image viewer, so images no longer open in
+    Internet Explorer.
+
+ -- Evgeny Golyshev <eugulixes@cusdeb.com>  Thu, 03 Dec 2026 19:46:43 +0300
+
 cdex (0.0.16-1cd) trixie; urgency=medium
 
   * debian/patches/0020-appwiz-cpl-split.patch, runtime/bin/cdex-win32-

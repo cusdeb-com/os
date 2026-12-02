@@ -13,10 +13,12 @@ Included registry data:
 - extension association values;
 - metadata for classes referenced by extensions;
 - selected ``DefaultIcon`` values;
-- allow-listed static ``ShellNew`` values.
+- allow-listed static ``ShellNew`` values;
+- the ReactOS image viewer as the open command of image classes.
 
-Validation checks the registry format, allowed icon sources, and preservation
-of generated data after importing the fragment into a temporary registry hive.
+Validation checks the registry format, allowed icon sources and open commands,
+and preservation of generated data after importing the fragment into a
+temporary registry hive.
 
 Other shell commands, ``OpenWith`` entries, protocol registrations, and
 unrelated COM registrations are excluded.
@@ -48,6 +50,17 @@ HEX_VALUE = re.compile(r"hex(?:\((\d+)\))?:(.*)", re.IGNORECASE | re.DOTALL)
 
 # Matches a provider source followed by a numeric icon index.
 ICON_REFERENCE = re.compile(r"^(.+),-?\d+$")
+
+# Matches the ReactOS image viewer as the open command of an image class.
+IMAGE_VIEWER_COMMAND = re.compile(
+    r"(?i)^rundll32\.exe %SystemRoot%\\system32\\shimgvw\.dll,ImageView_Fullscreen %1$"
+)
+
+# The image viewer command in the CDEX Wine prefix. shimgvw.dll is a 32-bit
+# DLL, so it is run by the 32-bit rundll32 whatever the caller's bitness.
+IMAGE_VIEWER_RUNTIME_COMMAND = (
+    r"C:\windows\syswow64\rundll32.exe C:\reactos\shimgvw.dll,ImageView_Fullscreen %1"
+)
 
 # Provider filenames allowed in generated DefaultIcon values.
 KNOWN_ICON_PROVIDERS = frozenset(
@@ -450,6 +463,29 @@ def _named_records(records: list[str], allowed_names: set[str]) -> list[str]:
     ]
 
 
+def _image_viewer_commands(records: list[str]) -> list[str]:
+    """Return the image viewer open command of a class in its runtime form.
+
+    Only an unnamed default value that runs the ReactOS image viewer
+    (``shimgvw.dll,ImageView_Fullscreen``) is kept. It is rewritten to
+    ``IMAGE_VIEWER_RUNTIME_COMMAND``, which names the 32-bit ``rundll32`` and
+    the viewer under ``C:\\reactos`` explicitly.
+
+    Args:
+        records: Raw value records from one ``shell\\open\\command`` section.
+
+    Returns:
+        The rewritten command record, or an empty list for any other command.
+    """
+    commands: list[str] = []
+    for record in _named_records(records, {"@"}):
+        value = _string_value(record)
+        if value is not None and IMAGE_VIEWER_COMMAND.fullmatch(value):
+            commands.append(f'@="{_escape_registry(IMAGE_VIEWER_RUNTIME_COMMAND)}"')
+
+    return commands
+
+
 def _select_records(
     sections: list[_RegistrySection],
 ) -> list[tuple[_RegistrySection, list[str]]]:
@@ -461,7 +497,9 @@ def _select_records(
     - static allow-listed ``ShellNew`` values for creating new files;
     - metadata for classes referenced by extensions: the default value and
       ``FriendlyTypeName``;
-    - ``DefaultIcon`` values for referenced classes and system associations.
+    - ``DefaultIcon`` values for referenced classes and system associations;
+    - the ReactOS image viewer as the open command of referenced classes,
+      see ``_image_viewer_commands``.
 
     Other shell commands, ``OpenWith`` entries, protocol registrations, and
     unrelated COM or shell registrations are omitted.
@@ -503,6 +541,8 @@ def _select_records(
                 records = _named_records(section.records, {"@", "friendlytypename"})
             elif len(parts) == 2 and parts[1].casefold() == "defaulticon":
                 records = _named_records(section.records, {"@"})
+            elif [part.casefold() for part in parts[1:]] == ["shell", "open", "command"]:
+                records = _image_viewer_commands(section.records)
 
         if records:
             selected.append((section, records))
@@ -627,6 +667,32 @@ def _check_default_icons(
     unknown = sorted(_icon_providers(sections) - KNOWN_ICON_PROVIDERS)
     if unknown:
         _fail("unsupported DefaultIcon providers:\n  " + "\n  ".join(unknown))
+
+
+def _check_open_commands(
+    sections: list[_RegistrySection],
+) -> None:
+    """Validate that every open command runs the ReactOS image viewer.
+
+    Like ``_check_default_icons``, this is a registry-policy check: the only
+    shell command allowed in the output is ``IMAGE_VIEWER_RUNTIME_COMMAND``.
+
+    Args:
+        sections: Selected and normalized registry sections.
+
+    Raises:
+        SystemExit: If a section has any other shell command or value.
+    """
+    for section in sections:
+        if not any(part.casefold() == "shell" for part in section.parts):
+            continue
+
+        for record in section.records:
+            if (
+                _value_name(record) != "@"
+                or _string_value(record) != IMAGE_VIEWER_RUNTIME_COMMAND
+            ):
+                _fail(f"unsupported shell command in {section.path}: {record}")
 
 
 def _build_software_hive(config: GeneratorConfig, temporary: Path) -> Path:
@@ -835,6 +901,7 @@ class ReactOSClassesValidator:
 
         self._check_written_sections(artifact.expected_sections, written_sections)
         _check_default_icons(written_sections)
+        _check_open_commands(written_sections)
         self._validate_hivex_roundtrip(artifact, written_sections)
 
     @staticmethod
