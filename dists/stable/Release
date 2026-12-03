@@ -2,19 +2,19 @@ Origin: os-packages
 Label: os-packages
 Suite: stable
 Codename: stable
-Date: Thu, 29 Oct 2026 12:33:05 UTC
+Date: Thu, 03 Dec 2026 17:00:44 UTC
 Architectures: amd64
 Components: main
 Description: APT repository for os-packages
 MD5Sum:
- d77e870f97bfae68ecb6d2e4210694ca 6479 main/binary-amd64/Packages
- 5e880a48503db950380608aa09134025 2420 main/binary-amd64/Packages.gz
+ f54d6315c1d32b947609d60fdd8b8acf 6479 main/binary-amd64/Packages
+ 4ee8bfaede9e6f3975e2361d559e896d 2429 main/binary-amd64/Packages.gz
  330e20963f60f0576a6869ab1e9215e2 135 main/binary-amd64/Release
 SHA1:
- 2a1ca0e39d9b46e074fc7ed16de98ffa3985fd40 6479 main/binary-amd64/Packages
- 9359c449a421ea07ac1bb484d191702e8c69f042 2420 main/binary-amd64/Packages.gz
+ 01e4580f0942b8c4d845717b976b87692073fee7 6479 main/binary-amd64/Packages
+ 76c0a5e48040cfa6222977b2b65e474303d7084d 2429 main/binary-amd64/Packages.gz
  470bacbdd3b22caffed713e70278d91fbef591e3 135 main/binary-amd64/Release
 SHA256:
- ca8e7caf733535d46e2a7a3a11afda8a942348e79d39c47b65c0d6fedcabba05 6479 main/binary-amd64/Packages
- fcbb18f18f8b4ed5056dce06ba31072c45d102b948999df70f2ccb202f33a69e 2420 main/binary-amd64/Packages.gz
+ cf52fc11a36dae9223bfee988f55d34ed7ed1d905da92de57431be1a8216ec5c 6479 main/binary-amd64/Packages
+ 05738c7b407e0061d1ce7e1f1a93b4c79bf2f1b9379cf014124bf872830b0147 2429 main/binary-amd64/Packages.gz
  22a013ca4d7f477ccd0e1a33e91905d978f53bb9a86775b2e076455713ae495d 135 main/binary-amd64/Release

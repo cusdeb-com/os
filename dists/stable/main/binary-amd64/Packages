@@ -1,17 +1,17 @@
 Package: cdex-base
 Source: cdex
-Version: 0.0.16-1cd
+Version: 0.0.17-1cd
 Architecture: amd64
 Maintainer: Artem Lavrukhin <lavryha4590@gmail.com>
-Installed-Size: 51427
+Installed-Size: 51428
 Depends: binfmt-support, dbus-x11, fontconfig, gtk2-engines-pixbuf, libnss-myhostname, libnss-resolve, lightdm, lightdm-gtk-greeter, openbox, polkitd, python3, spice-vdagent, systemd-resolved, wine (>= 11.15.0-1cd), wmctrl, x11-utils, x11-xserver-utils, xdotool, xorg, xterm, yad
 Priority: optional
 Section: cdex
-Filename: pool/main/c/cdex/cdex-base_0.0.16-1cd_amd64.deb
-Size: 7316320
-SHA256: 6b642e4131661b3efb0829c442e8e26f6a0b179679d2393abfa9a7fce0ca5ea9
-SHA1: f1e2b22cb199bf0682cd6297ac89b4a1dc1e6b97
-MD5sum: 4004a6d519216cfb1144b66444aee848
+Filename: pool/main/c/cdex/cdex-base_0.0.17-1cd_amd64.deb
+Size: 7318328
+SHA256: 72e88d228bfa24240d00a6b8365d84c0b249ff629275b2d3d9676455431ac31a
+SHA1: af13b90e815627b492145f7a2363b1ab5f36b63c
+MD5sum: 87bc0f74b8d9dc8e8f756a81002295d3
 Description: CDEX, a Windows-like desktop environment (base)
  CDEX (CusDeb Desktop Environment X) aims to give users a classic Windows
  experience. It is built on Win32 and uses the PE binary format, but is
@@ -19,18 +19,18 @@ Description: CDEX, a Windows-like desktop environment (base)
 
 Package: cdex-calc
 Source: cdex
-Version: 0.0.16-1cd
+Version: 0.0.17-1cd
 Architecture: amd64
 Maintainer: Artem Lavrukhin <lavryha4590@gmail.com>
 Installed-Size: 560
 Depends: cdex-base
 Priority: optional
 Section: cdex
-Filename: pool/main/c/cdex/cdex-calc_0.0.16-1cd_amd64.deb
-Size: 90156
-SHA256: 50d1931a648fec883179ab9ba23726a49ab3b94e1825fea5db235831f6ea9c16
-SHA1: 732e10bc4b373a9d1d9ab57a61b2878ff8de906b
-MD5sum: 65d499f00c8f3ce6c3cd324f62819059
+Filename: pool/main/c/cdex/cdex-calc_0.0.17-1cd_amd64.deb
+Size: 90144
+SHA256: a168be2202d395f21a1950e771f207efc415ab6f3664044ec9910e7627cbafd6
+SHA1: a24cb7f7f051d438aa5411b608cd35138e2c6333
+MD5sum: c0573ab07e62bc567f6a4513b6d8a682
 Description: Simple and scientific calculator
  Calc is a calculator application. It provides:
  .
@@ -43,18 +43,18 @@ Description: Simple and scientific calculator
 
 Package: cdex-full
 Source: cdex
-Version: 0.0.16-1cd
+Version: 0.0.17-1cd
 Architecture: amd64
 Maintainer: Artem Lavrukhin <lavryha4590@gmail.com>
 Installed-Size: 20
 Depends: cdex-base, cdex-calc, mspaint, spider, winmine
 Priority: optional
 Section: metapackages
-Filename: pool/main/c/cdex/cdex-full_0.0.16-1cd_amd64.deb
-Size: 9656
-SHA256: 76fe70d80357fc3fbee5cb3cddb090a5ded5d5d2c32ad946db830bf3e572cb2e
-SHA1: cb0073ae85e3620d95551d9814e8575d6ac3132c
-MD5sum: e78fd6ab151abe1dad9fac5d55cc65ca
+Filename: pool/main/c/cdex/cdex-full_0.0.17-1cd_amd64.deb
+Size: 9740
+SHA256: 59852a5f76060c8413ce24fff3b6e0c40d0b4870af6f2a82b6bf2872709cd5c2
+SHA1: f8857c7040413e6dea03555621c135b00cd3fbb7
+MD5sum: ff485acea5ebb4abc6b5fbee7e863c93
 Description: Meta-package for CDEX, a Windows-like desktop environment
  CDEX (CusDeb Desktop Environment X) aims to give users a classic Windows
  experience. It is built on Win32 and uses the PE binary format, but is
@@ -65,18 +65,18 @@ Description: Meta-package for CDEX, a Windows-like desktop environment
 
 Package: mspaint
 Source: cdex
-Version: 0.0.16-1cd
+Version: 0.0.17-1cd
 Architecture: amd64
 Maintainer: Artem Lavrukhin <lavryha4590@gmail.com>
 Installed-Size: 1036
 Depends: cdex-base
 Priority: optional
 Section: cdex
-Filename: pool/main/c/cdex/mspaint_0.0.16-1cd_amd64.deb
-Size: 241316
-SHA256: 109646a9e410f5af9d19b0eb9d87bfa55add32d4c7a070c144ab1d016e11d8df
-SHA1: ad45ceeaccfb22d0bf5d9c7494f2e70abd3e8f11
-MD5sum: 282d89eb3a6c6d7bb34cdf4713c4ee7b
+Filename: pool/main/c/cdex/mspaint_0.0.17-1cd_amd64.deb
+Size: 239780
+SHA256: d447998b36fab499086f441041851ea72d9596744c8ec19b73f10eb7e631bc9d
+SHA1: b3252314c962f7a9ebc9f13a7562cd72e2a1b3e9
+MD5sum: 0a2299dcb4dd976ec7f131bea9f09dd6
 Description: Simple image editor and drawing application
  Mspaint is a free and open-source reimplementation of MS Paint. It aims to
  be easy to use, offering just enough functionality for everyday tasks such
@@ -86,18 +86,18 @@ Description: Simple image editor and drawing application
 
 Package: spider
 Source: cdex
-Version: 0.0.16-1cd
+Version: 0.0.17-1cd
 Architecture: amd64
 Maintainer: Artem Lavrukhin <lavryha4590@gmail.com>
 Installed-Size: 325
 Depends: cdex-base
 Priority: optional
 Section: cdex
-Filename: pool/main/c/cdex/spider_0.0.16-1cd_amd64.deb
-Size: 99844
-SHA256: 9ec9e428d5b69218ca5fa230dc1b9c1dc7dc612419b6325d8aa77784e572137e
-SHA1: 68b470d3a54ddcbaff391a7d4fb3d10a029e4e74
-MD5sum: 59c2cf382d84b54eddf66b474d719159
+Filename: pool/main/c/cdex/spider_0.0.17-1cd_amd64.deb
+Size: 99796
+SHA256: 02347b6b2fdd2f5f402aa1bfb5d2092890709200286a919e6a8e9af3b7083d21
+SHA1: 7c15b98f6c996f99c8091816e54cb833a3207e9d
+MD5sum: 26c5c88a5a4d5251092d6055309572a5
 Description: Spider solitaire card game
  Spider is a solitaire card game played with two decks. The goal is to arrange
  all cards into descending same-suit sequences from King to Ace.
@@ -131,18 +131,18 @@ Description: Free and open-source Win32 implementation (CusDeb build)
 
 Package: winmine
 Source: cdex
-Version: 0.0.16-1cd
+Version: 0.0.17-1cd
 Architecture: amd64
 Maintainer: Artem Lavrukhin <lavryha4590@gmail.com>
 Installed-Size: 1173
 Depends: cdex-base
 Priority: optional
 Section: cdex
-Filename: pool/main/c/cdex/winmine_0.0.16-1cd_amd64.deb
-Size: 748424
-SHA256: ebafac45a9842c59bf921b05f1521981866a7e8836f8ae941badc083051595d2
-SHA1: c4e99cd0a942be8820aa356b14056fc57789ed3a
-MD5sum: 4f617de6dfb376fa7dc2c8525080a206
+Filename: pool/main/c/cdex/winmine_0.0.17-1cd_amd64.deb
+Size: 749112
+SHA256: ab8d113b919d36654ece336e6ed43c13e8959e476199f500040ca8da9e8ea056
+SHA1: 05f72dc4049365571b992d70cb52a68a80978be8
+MD5sum: 7045118c8d94cf04ff12c7056609335e
 Description: Minesweeper game
  Winmine is a game where the player finds hidden mines without setting them
  off.

@@ -5,35 +5,35 @@ Origin: os-packages
 Label: os-packages
 Suite: stable
 Codename: stable
-Date: Thu, 29 Oct 2026 12:33:05 UTC
+Date: Thu, 03 Dec 2026 17:00:44 UTC
 Architectures: amd64
 Components: main
 Description: APT repository for os-packages
 MD5Sum:
- d77e870f97bfae68ecb6d2e4210694ca 6479 main/binary-amd64/Packages
- 5e880a48503db950380608aa09134025 2420 main/binary-amd64/Packages.gz
+ f54d6315c1d32b947609d60fdd8b8acf 6479 main/binary-amd64/Packages
+ 4ee8bfaede9e6f3975e2361d559e896d 2429 main/binary-amd64/Packages.gz
  330e20963f60f0576a6869ab1e9215e2 135 main/binary-amd64/Release
 SHA1:
- 2a1ca0e39d9b46e074fc7ed16de98ffa3985fd40 6479 main/binary-amd64/Packages
- 9359c449a421ea07ac1bb484d191702e8c69f042 2420 main/binary-amd64/Packages.gz
+ 01e4580f0942b8c4d845717b976b87692073fee7 6479 main/binary-amd64/Packages
+ 76c0a5e48040cfa6222977b2b65e474303d7084d 2429 main/binary-amd64/Packages.gz
  470bacbdd3b22caffed713e70278d91fbef591e3 135 main/binary-amd64/Release
 SHA256:
- ca8e7caf733535d46e2a7a3a11afda8a942348e79d39c47b65c0d6fedcabba05 6479 main/binary-amd64/Packages
- fcbb18f18f8b4ed5056dce06ba31072c45d102b948999df70f2ccb202f33a69e 2420 main/binary-amd64/Packages.gz
+ cf52fc11a36dae9223bfee988f55d34ed7ed1d905da92de57431be1a8216ec5c 6479 main/binary-amd64/Packages
+ 05738c7b407e0061d1ce7e1f1a93b4c79bf2f1b9379cf014124bf872830b0147 2429 main/binary-amd64/Packages.gz
  22a013ca4d7f477ccd0e1a33e91905d978f53bb9a86775b2e076455713ae495d 135 main/binary-amd64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEO8HYiwWv7DZG3gH5/UxAsw+/nEAFAmrjPQEACgkQ/UxAsw+/
-nEDvAA//Z5Qqg1Bxlitnr3pnfZRzR/6MYzygLYiq2Qg8Y3T1ppyOedj/ABM+hASr
-Gtzfj8WpodnjltxRI6RG9L4kEFsXogW1CySh12p4H099zS/NYT0zo03WrnuLYp2l
-xTBwfizPQMJyKTSBtyzGyr3Mz5pWsNmeBIjscz3wMFcp6vvcJp4QQKbSEcG10ewQ
-KbTXemIhrF0cdsppJf2eKkVuoyxguyIcVdOXMcNXWYA9vQ4/ttqc08k1ld8rSF4O
-O7kGxcePSyw3NJbcTk/lZcmH0fY5FSRtrbvioBwCpEOfzxie0vhtn5h/nStjnTVg
-NScGM0SGls1UeGUMpAjL0JOzBKB1dwJPgDORkZhOQYDqPJc0igkD7FBi5xG78gB4
-4NOSwHiODepO0NRqGmAQZXQJUduYBtpGqMmRd7jgZu9iONfGwE0FRr0SPcmTUP44
-s7s0DCryyX/Aoh/x4cEHh65fa/8kBvfynOWAnF3yxqYVFQQlLGCZ8x8zOSLy1qhy
-WoVJjUVR9qolAYnKxekxyzUY3VKCEP7hCQz2++LlGAQhLtOYWuKt3k1NY+l2hYgw
-hwrkc4u3Ib0aaDWxz2WhlmD02qYx5q6QZ9EixdmKry/nVM1DZzVoLu9vOGBJy7Jj
-Lvlro6wjOYx5zD1tcGuVf2+MefmKj4sxvhx5aO/vI5JoqndtdqE=
-=grN/
+iQIzBAEBCgAdFiEEO8HYiwWv7DZG3gH5/UxAsw+/nEAFAmsRoDwACgkQ/UxAsw+/
+nEDhxQ//WJjPyLKX+KvDWUdejyhHrojNH74sEMW0aScBF2kqZWS83bsqZsr6U17N
+N7jwcCD3k5bF8+zOoZbQRAhJyuhe+F0fUItz9kov+bfvtsxlhQ1o8jzPiDVjMTTb
+KPKB8IVU3b98uAhfrZEadhCdVdJW2uESc03JqK5Nlmz7vic76NTD4pknGV/mskmt
+KSzXiT5YboGT9elOwubCMrR5D0mvNcgxwUSSV/dOYAYT1bN2OY5/VBWEj+ElYz2O
+Z0hYCvxHJKd5Fc7x1W+n33/l7CkOdtIDHmX3s+gGwrJo6mdon6+iuSCN6lJug+Zk
+t7KgwFtrThd6WPFdTRYBGW3kZa8dqggvv84nZr03ILiOCCvnfhuTUYOlNtiAqJMy
+PVV3UDn0CeqSOoPTMAYJeZvMYGAHlQW4bcPVXO9tONVHDTouAifjmBFaJm6w5S6c
+d7wDcRlGCeHRkhBDQ1920+X3hJvwtg4Pbst/WftFIjVdcnNf+U/uv0kYf+vd4r9F
+cbiEftTQKS+9Tk/StFBi8GdMs8clp8WsLDuM7o+NAJsSP3IVNMOK+g6w1FM9ZVyp
+gUyQausxib7NXpF3jkISXy8yFCBK5Z9jpSoowKXze1wkH/igEroqpbeMVKUmpzcU
+3IXQJfDHgYJ2QdUQTtLh7VpsNek7e8AxS655uhVTPNQoRQsfIKM=
+=VUrr
 -----END PGP SIGNATURE-----
