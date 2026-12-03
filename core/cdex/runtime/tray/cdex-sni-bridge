@@ -9,7 +9,6 @@ import os
 import json
 import tempfile
 import signal
-import struct
 import subprocess
 import sys
 import time
@@ -119,57 +118,32 @@ def make_ico(pixmaps, target_size):
             abs(item[0] - target_width) + abs(item[1] - target_height),
         ),
     )
+    rgba = bytearray()
+    for offset in range(0, len(argb), 4):
+        alpha, red, green, blue = argb[offset:offset + 4]
+        rgba.extend((red, green, blue, alpha))
+    pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
+        GLib.Bytes.new(rgba), GdkPixbuf.Colorspace.RGB, True, 8,
+        width, height, width * 4,
+    )
     if (width, height) != target_size:
-        rgba = bytearray()
-        for offset in range(0, len(argb), 4):
-            alpha, red, green, blue = argb[offset:offset + 4]
-            rgba.extend((red, green, blue, alpha))
-        pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(
-            GLib.Bytes.new(rgba), GdkPixbuf.Colorspace.RGB, True, 8,
-            width, height, width * 4,
-        )
         ratio = min(target_width / width, target_height / height)
         scaled_width = max(1, round(width * ratio))
         scaled_height = max(1, round(height * ratio))
-        scaled = pixbuf.scale_simple(scaled_width, scaled_height, GdkPixbuf.InterpType.HYPER)
-        if scaled is None:
+        pixbuf = pixbuf.scale_simple(scaled_width, scaled_height, GdkPixbuf.InterpType.HYPER)
+        if pixbuf is None:
             raise ValueError("Could not scale SNI icon to the tray size")
         if (scaled_width, scaled_height) != target_size:
             canvas = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, target_width, target_height)
             canvas.fill(0)
-            scaled.copy_area(0, 0, scaled_width, scaled_height, canvas,
+            pixbuf.copy_area(0, 0, scaled_width, scaled_height, canvas,
                              (target_width - scaled_width) // 2, (target_height - scaled_height) // 2)
-            scaled = canvas
-        pixels = scaled.get_pixels()
-        stride = scaled.get_rowstride()
-        argb = bytes(
-            channel
-            for y in range(target_height)
-            for offset in range(y * stride, y * stride + target_width * 4, 4)
-            for channel in (pixels[offset + 3], pixels[offset], pixels[offset + 1], pixels[offset + 2])
-        )
-        width, height = target_size
+            pixbuf = canvas
 
-    xor = bytearray()
-    mask_stride = ((width + 31) // 32) * 4
-    mask = bytearray(mask_stride * height)
-    for y in range(height - 1, -1, -1):
-        for x in range(width):
-            offset = (y * width + x) * 4
-            alpha, red, green, blue = argb[offset:offset + 4]
-            xor.extend((blue, green, red, alpha))
-            if alpha < 128:
-                mask[(height - 1 - y) * mask_stride + x // 8] |= 0x80 >> (x % 8)
-
-    bitmap = struct.pack(
-        "<IiiHHIIiiII", 40, width, height * 2, 1, 32, 0,
-        len(xor) + len(mask), 0, 0, 0, 0,
-    ) + xor + mask
-    entry = struct.pack(
-        "<BBBBHHII", width & 0xff, height & 0xff, 0, 0, 1, 32,
-        len(bitmap), 22,
-    )
-    return struct.pack("<HHH", 0, 1, 1) + entry + bitmap
+    success, icon = pixbuf.save_to_bufferv("ico", ["depth"], ["32"])
+    if not success:
+        raise ValueError("Could not encode SNI icon as ICO")
+    return bytes(icon)
 
 
 def write_log(message):
