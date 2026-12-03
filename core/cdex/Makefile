@@ -16,7 +16,7 @@ WALLPAPER_BUILD_DIR := $(BUILD_CACHE_DIR)/wallpaper
 
 # Generated build inputs
 CLASSES_REG := $(BUILD_CACHE_DIR)/reactos-classes.reg
-SNI_HOST := $(BUILD_CACHE_DIR)/sni/cdex-sni-host.exe
+WIN32_TRAY_HELPER := $(BUILD_CACHE_DIR)/sni/cdex-win32-tray-helper.exe
 
 # Build tools and generators
 CLASSES_REG_GENERATOR := $(REPO_DIR)/tools/generate_registry_classes.py
@@ -204,9 +204,9 @@ unpatch: ensure-image
 		sh -c 'quilt --quiltrc .quiltrc pop -a || [ $$? -eq 2 ]'
 
 # Internal container build interface.
-build-in-container: cdex-build $(CLASSES_REG) $(SNI_HOST) $(FONT_BUILD_DIR)/.fonts-stamp $(WALLPAPER_BUILD_DIR)/.wallpaper-stamp
+build-in-container: cdex-build $(CLASSES_REG) $(WIN32_TRAY_HELPER) $(FONT_BUILD_DIR)/.fonts-stamp $(WALLPAPER_BUILD_DIR)/.wallpaper-stamp
 
-$(SNI_HOST): runtime/tray/cdex-sni-host.c
+$(WIN32_TRAY_HELPER): runtime/tray/cdex-win32-tray-helper.c
 	mkdir -p "$(dir $@)"
 	x86_64-w64-mingw32-gcc -Wall -Wextra -municode -mwindows "$<" -o "$@" -lshell32 -luser32
 
@@ -315,7 +315,7 @@ install-in-container:
 	install -m 755 runtime/bin/cdex-shortcut-helper "$(CDEX_DIR)/cdex-shortcut-helper"
 	install -m 755 runtime/tray/cdex-sni-bridge "$(BIN_DIR)/cdex-sni-bridge"
 	install -D -m 644 runtime/tray/cdex_sni_protocol.py "$(DESTDIR)/usr/lib/cdex/cdex_sni_protocol.py"
-	install -D -m 755 "$(SNI_HOST)" "$(DESTDIR)/usr/lib/cdex/cdex-sni-host.exe"
+	install -D -m 755 "$(WIN32_TRAY_HELPER)" "$(DESTDIR)/usr/lib/cdex/cdex-win32-tray-helper.exe"
 	install -m 644 runtime/bin/create-cusdeb-shortcuts.js "$(CDEX_DIR)/create-cusdeb-shortcuts.js"
 	install -m 644 "$(CLASSES_REG)" "$(CDEX_DIR)/reactos-classes.reg"
 	@echo "=== Installing session/config files ==="

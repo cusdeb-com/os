@@ -1,11 +1,11 @@
 /*
  * Protocol v2 uses newline-delimited ASCII on stdin/stdout.
- * Bridge -> host: SET <id> <hex ICO> <hex UTF-8 tooltip> or DELETE <id>.
- * Host -> bridge: HELLO 2 <icon width> <icon height>, RESULT <SET|DELETE> <id> <0|1>, or
+ * Bridge -> helper: SET <id> <hex ICO> <hex UTF-8 tooltip> or DELETE <id>.
+ * Helper -> bridge: HELLO 2 <icon width> <icon height>, RESULT <SET|DELETE> <id> <0|1>, or
  *                 EVENT <id> <CONTEXT|ACTIVATE> <x> <y>.
  * IDs are 1..65535, tooltips are at most 127 UTF-16 units, and each line
  * is at most 16 KiB. stderr is reserved for diagnostics.
- * The host retries tray requests until Explorer applies the desired state.
+ * The helper retries tray requests until Explorer applies the desired state.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -16,8 +16,8 @@
 #include <string.h>
 
 #define TRAY_CALLBACK (WM_APP + 1)
-#define HOST_COMMAND (WM_APP + 2)
-#define HOST_EOF (WM_APP + 3)
+#define HELPER_COMMAND (WM_APP + 2)
+#define HELPER_EOF (WM_APP + 3)
 #define RETRY_TIMER 1
 #define RETRY_INTERVAL 1000
 #define MAX_LINE (16 * 1024 + 1)
@@ -305,17 +305,17 @@ static DWORD WINAPI read_commands(void *argument)
 {
     HWND window = argument;
     char *line = malloc(MAX_LINE);
-    if (!line) { PostMessageW(window, HOST_EOF, 0, 0); return 1; }
+    if (!line) { PostMessageW(window, HELPER_EOF, 0, 0); return 1; }
     while (fgets(line, MAX_LINE, stdin))
     {
         char *copy;
         if (!strchr(line, '\n')) { fprintf(stderr, "Tray command too long\n"); break; }
         copy = _strdup(line);
-        if (!copy || !PostMessageW(window, HOST_COMMAND, 0, (LPARAM)copy))
+        if (!copy || !PostMessageW(window, HELPER_COMMAND, 0, (LPARAM)copy))
         { free(copy); break; }
     }
     free(line);
-    PostMessageW(window, HOST_EOF, 0, 0);
+    PostMessageW(window, HELPER_EOF, 0, 0);
     return 0;
 }
 
@@ -346,8 +346,8 @@ static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LP
         }
         return 0;
     }
-    if (message == HOST_COMMAND) { char *line = (char *)lparam; handle_command(window, line); free(line); return 0; }
-    if (message == HOST_EOF)
+    if (message == HELPER_COMMAND) { char *line = (char *)lparam; handle_command(window, line); free(line); return 0; }
+    if (message == HELPER_EOF)
     {
         HWND tray = find_tray();
         while (items && delete_from_tray(tray, items)) remove_item(&items);

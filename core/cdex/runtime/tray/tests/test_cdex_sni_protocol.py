@@ -8,7 +8,7 @@ from cdex_sni_protocol import (
     TrayIdAllocator,
     format_set_message,
     helper_retry_delay,
-    parse_host_message,
+    parse_helper_message,
     registered_item_key,
     recoverable_service_names,
 )
@@ -96,12 +96,12 @@ class ProtocolTests(unittest.TestCase):
 
     def test_parses_hello_result_and_event(self):
         """Decode message types and accept Windows line endings."""
-        self.assertEqual(parse_host_message(b"HELLO 2 16 16\r\n"), ("HELLO", 2, 16, 16))
-        self.assertEqual(parse_host_message(bytearray(b"HELLO 2 20 24\r")), ("HELLO", 2, 20, 24))
-        self.assertEqual(parse_host_message("HELLO 2 48 48\n"), ("HELLO", 2, 40, 40))
-        self.assertEqual(parse_host_message("RESULT SET 9 0\n"), ("RESULT", "SET", 9, False))
+        self.assertEqual(parse_helper_message(b"HELLO 2 16 16\r\n"), ("HELLO", 2, 16, 16))
+        self.assertEqual(parse_helper_message(bytearray(b"HELLO 2 20 24\r")), ("HELLO", 2, 20, 24))
+        self.assertEqual(parse_helper_message("HELLO 2 48 48\n"), ("HELLO", 2, 40, 40))
+        self.assertEqual(parse_helper_message("RESULT SET 9 0\n"), ("RESULT", "SET", 9, False))
         self.assertEqual(
-            parse_host_message("EVENT 9 CONTEXT -10 42\n"),
+            parse_helper_message("EVENT 9 CONTEXT -10 42\n"),
             ("EVENT", 9, "CONTEXT", -10, 42),
         )
 
@@ -112,7 +112,7 @@ class ProtocolTests(unittest.TestCase):
                      "EVENT 1 DOUBLE 0 0", "EVENT 1 ACTIVATE 2147483648 0",
                      "EVENT 1 ACTIVATE 0 0\nEVENT 2 CONTEXT 1 1"):
             with self.subTest(line=line), self.assertRaises(ValueError):
-                parse_host_message(line)
+                parse_helper_message(line)
 
 
 class UpdateCoalescerTests(unittest.TestCase):

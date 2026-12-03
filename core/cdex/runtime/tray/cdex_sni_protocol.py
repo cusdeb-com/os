@@ -124,7 +124,7 @@ def format_set_message(tray_id, icon, tooltip):
     return line
 
 
-def parse_host_message(line):
+def parse_helper_message(line):
     """Return a typed tuple for a HELLO, RESULT or EVENT line."""
     if isinstance(line, (bytes, bytearray)):
         line = line.decode("ascii")

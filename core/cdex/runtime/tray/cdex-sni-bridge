@@ -30,7 +30,7 @@ from cdex_sni_protocol import (  # noqa: E402
     UpdateCoalescer,
     format_set_message,
     helper_retry_delay,
-    parse_host_message,
+    parse_helper_message,
     registered_item_key,
     recoverable_service_names,
 )
@@ -41,7 +41,7 @@ from gi.repository import DbusmenuGtk3, GdkPixbuf, GLib, Gtk
 
 
 PREFIX = Path(os.environ.get("WINEPREFIX", str(Path.home() / ".wine"))).expanduser()
-HOST_EXE = Path("/usr/lib/cdex/cdex-sni-host.exe")
+HELPER_EXE = Path("/usr/lib/cdex/cdex-win32-tray-helper.exe")
 
 WATCHER_FDO = "org.freedesktop.StatusNotifierWatcher"
 WATCHER_KDE = "org.kde.StatusNotifierWatcher"
@@ -569,7 +569,7 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
         self.helper_attempts.append(now)
         try:
             self.helper = subprocess.Popen(
-                ["wine", str(HOST_EXE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                ["wine", str(HELPER_EXE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 env={**os.environ, "WINEPREFIX": str(PREFIX)}, bufsize=0,
                 start_new_session=True,
             )
@@ -727,7 +727,7 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
     def _handle_helper_event(self, line):
         """Handle the handshake, operation results and tray actions."""
         try:
-            message = parse_host_message(line)
+            message = parse_helper_message(line)
             if not self.helper_ready:
                 if message[:2] == ("HELLO", PROTOCOL_VERSION):
                     size = message[2:]
@@ -880,7 +880,7 @@ def main():
     """Run the D-Bus watcher, Win32 helper and XEmbed proxy for this session."""
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
-    write_log("SNI host starting on the CDEX session bus")
+    write_log("SNI bridge starting on the CDEX session bus")
     loop = GLib.MainLoop()
     host = None
     proxy = None
