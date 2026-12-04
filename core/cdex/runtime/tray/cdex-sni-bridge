@@ -36,7 +36,7 @@ from cdex_sni_protocol import (  # noqa: E402
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("DbusmenuGtk3", "0.4")
-from gi.repository import DbusmenuGtk3, GdkPixbuf, GLib, Gtk
+from gi.repository import DbusmenuGtk3, Gdk, GdkPixbuf, GLib, Gtk
 
 
 PREFIX = Path(os.environ.get("WINEPREFIX", str(Path.home() / ".wine"))).expanduser()
@@ -374,8 +374,13 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
                 target_width, target_height = self.icon_size
                 theme = Gtk.IconTheme.get_default()
                 theme_path = str(properties.get("IconThemePath", ""))
-                if theme_path and theme_path not in theme.get_search_path():
-                    theme.append_search_path(theme_path)
+                if theme_path:
+                    search_path = theme.get_search_path()
+                    theme = Gtk.IconTheme.new()
+                    theme.set_screen(Gdk.Screen.get_default())
+                    theme.set_search_path(search_path)
+                    if theme_path not in search_path:
+                        theme.append_search_path(theme_path)
                 try:
                     if os.path.isabs(name):
                         pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(name, target_width, target_height, True)

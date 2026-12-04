@@ -2,8 +2,12 @@
 import importlib.machinery
 import importlib.util
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
 
 try:
     import gi
@@ -56,3 +60,58 @@ class IconTests(unittest.TestCase):
     def test_rejects_invalid_pixels(self):
         with self.assertRaises(ValueError):
             self.bridge.make_ico([(16, 16, b"short")], (16, 16))
+
+    def load_properties(self, properties):
+        item = {"ready": True}
+        probe = SimpleNamespace(items={"test": item}, icon_size=(16, 16),
+                                _send_item=lambda item: None)
+        with patch.object(self.bridge.dbus, "Interface"):
+            self.bridge.StatusNotifierHost._complete_item_load(
+                probe, "test", item, None, None, "org.kde.StatusNotifierItem", properties,
+            )
+        return self.decode(item["icon"])
+
+    def test_isolates_icon_theme_paths(self):
+        theme = self.bridge.Gtk.IconTheme.get_default()
+        if theme is None:
+            self.skipTest("GTK display required")
+        original_paths = theme.get_search_path()
+        name = "cdex-test-" + uuid4().hex
+        with tempfile.TemporaryDirectory() as directory:
+            folders = [Path(directory) / "first", Path(directory) / "second"]
+            colors = [0xff0000ff, 0x00ff00ff]
+            for folder, color in zip(folders, colors):
+                folder.mkdir()
+                image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 16, 16)
+                image.fill(color)
+                image.savev(str(folder / (name + ".png")), "png", [], [])
+            for folder, expected in ((folders[0], (255, 0, 0, 255)),
+                                     (folders[1], (0, 255, 0, 255)),
+                                     (folders[0], (255, 0, 0, 255))):
+                with self.subTest(folder=folder):
+                    image = self.load_properties({"IconName": name, "IconThemePath": str(folder)})
+                    self.assertEqual(tuple(image.get_pixels()[:4]), expected)
+                    self.assertEqual(theme.get_search_path(), original_paths)
+
+            # A later item without its own path must not see either private folder.
+            image = self.load_properties({"IconName": name,
+                                          "IconPixmap": [(16, 16, bytes((255, 0, 0, 255)) * 256)]})
+            self.assertEqual(tuple(image.get_pixels()[:4]), (0, 0, 255, 255))
+
+    def test_keeps_system_icon_search_with_private_path(self):
+        theme = self.bridge.Gtk.IconTheme.get_default()
+        if theme is None:
+            self.skipTest("GTK display required")
+        original_paths = theme.get_search_path()
+        name = "cdex-test-" + uuid4().hex
+        with tempfile.TemporaryDirectory() as directory:
+            image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 16, 16)
+            image.fill(0xff0000ff)
+            image.savev(str(Path(directory) / (name + ".png")), "png", [], [])
+            try:
+                theme.set_search_path(original_paths + [directory])
+                result = self.load_properties({"IconName": name, "IconThemePath": directory + "/missing"})
+                self.assertEqual(tuple(result.get_pixels()[:4]), (255, 0, 0, 255))
+                self.assertEqual(theme.get_search_path(), original_paths + [directory])
+            finally:
+                theme.set_search_path(original_paths)
