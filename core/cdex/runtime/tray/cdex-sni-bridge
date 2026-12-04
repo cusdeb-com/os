@@ -45,7 +45,7 @@ HELPER_EXE = Path("/usr/lib/cdex/cdex-win32-tray-helper.exe")
 WATCHER_FDO = "org.freedesktop.StatusNotifierWatcher"
 WATCHER_KDE = "org.kde.StatusNotifierWatcher"
 WATCHER_PATH = "/StatusNotifierWatcher"
-ITEM_INTERFACES = ("org.freedesktop.StatusNotifierItem", "org.kde.StatusNotifierItem")
+ITEM_INTERFACES = ("org.kde.StatusNotifierItem", "org.freedesktop.StatusNotifierItem")
 ITEM_PATH = "/StatusNotifierItem"
 HELPER_HELLO_TIMEOUT = 10
 PROXY_RETRY_LIMIT = 5
@@ -267,11 +267,11 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
             try:
                 obj = self.bus.get_object(owner, path, introspect=False)
                 props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
-                for interface in ITEM_INTERFACES:
-                    props.GetAll(interface,
-                        reply_handler=lambda values, owner=owner, path=path: self._recover_item(owner, values, path),
-                        error_handler=lambda error: None,
-                        timeout=2)
+                self._get_item_properties(
+                    props,
+                    reply_handler=lambda interface, values, owner=owner, path=path: self._recover_item(owner, values, path),
+                    error_handler=lambda error: None,
+                )
             except dbus.DBusException as error:
                 write_log(f"SNI discovery failed for {owner}: {error}")
         return GLib.SOURCE_REMOVE
@@ -319,34 +319,47 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
         try:
             obj = self.bus.get_object(item["owner"], item["path"], introspect=False)
             props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
-            self._get_item_properties(service, item, obj, props, 0)
+
+            def loaded(interface, properties):
+                self._complete_item_load(service, item, obj, props, interface, properties)
+
+            def failed(error):
+                if error is None:
+                    write_log(f"No SNI properties available for {service}")
+                else:
+                    write_log(f"Could not read SNI properties for {service}: {error}")
+
+            self._get_item_properties(
+                props, loaded, failed,
+                is_current=lambda: self.items.get(service) is item,
+            )
         except Exception as error:
             write_log(f"Failed to load {service}: {error}")
         return GLib.SOURCE_REMOVE
 
-    def _get_item_properties(self, service, item, obj, props, index):
-        """Read properties asynchronously, trying the next SNI interface if needed."""
-        if self.items.get(service) is not item:
+    def _get_item_properties(self, props, reply_handler, error_handler, is_current=None, index=0):
+        """Read one address asynchronously, trying KDE before the freedesktop fallback."""
+        if is_current is not None and not is_current():
             return
         interface = ITEM_INTERFACES[index]
 
-        def loaded(properties):
-            """Apply usable properties or try the remaining interface."""
-            if properties:
-                self._complete_item_load(service, item, obj, props, interface, properties)
-            elif index + 1 < len(ITEM_INTERFACES):
-                self._get_item_properties(service, item, obj, props, index + 1)
-            else:
-                write_log(f"No SNI properties available for {service}")
-
         def failed(error):
-            """Try the next interface if the same item is still registered."""
-            if self.items.get(service) is not item:
+            if is_current is not None and not is_current():
                 return
             if index + 1 < len(ITEM_INTERFACES):
-                self._get_item_properties(service, item, obj, props, index + 1)
+                self._get_item_properties(
+                    props, reply_handler, error_handler, is_current, index + 1,
+                )
             else:
-                write_log(f"Could not read SNI properties for {service}: {error}")
+                error_handler(error)
+
+        def loaded(properties):
+            if is_current is not None and not is_current():
+                return
+            if properties:
+                reply_handler(interface, properties)
+            else:
+                failed(None)
 
         props.GetAll(interface, reply_handler=loaded, error_handler=failed, timeout=2)
 
