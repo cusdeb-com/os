@@ -573,7 +573,7 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
             self.helper_input.clear()
             self.output_watch = GLib.io_add_watch(
                 self.helper.stdout.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR,
-                lambda source, condition: self._read_helper(helper, source, condition),
+                lambda helper_stdout_fd, condition: self._read_helper(helper, helper_stdout_fd, condition),
             )
             self.helper_startup_source = GLib.timeout_add_seconds(
                 HELPER_HELLO_TIMEOUT, self._helper_hello_timeout, helper)
@@ -638,13 +638,13 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
                 self.helper.stdin.fileno(), GLib.IO_OUT | GLib.IO_HUP | GLib.IO_ERR, self._write_helper)
         return True
 
-    def _write_helper(self, source, condition):
+    def _write_helper(self, helper_stdin_fd, condition):
         """Flush queued bytes as the helper pipe becomes writable."""
         if condition & (GLib.IO_HUP | GLib.IO_ERR):
             self.input_watch = None
             return GLib.SOURCE_REMOVE
         try:
-            written = os.write(source, self.helper_input)
+            written = os.write(helper_stdin_fd, self.helper_input)
             del self.helper_input[:written]
         except BlockingIOError:
             return GLib.SOURCE_CONTINUE
@@ -657,12 +657,12 @@ class StatusNotifierHost(KDEStatusNotifierAPI):
             return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
-    def _read_helper(self, helper, source, condition):
+    def _read_helper(self, helper, helper_stdout_fd, condition):
         """Read helper responses and schedule recovery if its pipe closes."""
         if helper is not self.helper:
             return GLib.SOURCE_REMOVE
         try:
-            data = os.read(source, 4096)
+            data = os.read(helper_stdout_fd, 4096)
         except BlockingIOError:
             return GLib.SOURCE_CONTINUE
         except OSError:
@@ -928,13 +928,13 @@ def main():
                 return GLib.SOURCE_REMOVE
             host.stopping = True
             for source_name in ("helper_startup_source", "helper_retry_source"):
-                source = getattr(host, source_name)
-                if source is not None:
-                    GLib.source_remove(source)
+                source_id = getattr(host, source_name)
+                if source_id is not None:
+                    GLib.source_remove(source_id)
                     setattr(host, source_name, None)
-        for source in (proxy_retry_source, proxy_poll_source):
-            if source is not None:
-                GLib.source_remove(source)
+        for source_id in (proxy_retry_source, proxy_poll_source):
+            if source_id is not None:
+                GLib.source_remove(source_id)
         proxy_retry_source = None
         proxy_poll_source = None
         if proxy and proxy.poll() is None:
