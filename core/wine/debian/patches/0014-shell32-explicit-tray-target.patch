@@ -1,8 +1,12 @@
 Author: Artem Lavrukhin <lavryha4590@gmail.com>
-Description: Allow CDEX to send tray notifications to a selected window.
- Reuse Wine notification serialization without a second tray lookup, so the
- CDEX SNI host cannot inadvertently send icons to the Wine tray.
-Last-Modified: Tue, 24 Nov 2026 00:00:00 +0300
+Description: Allow tray notifications to target an explicit window.
+ Add wine_notify_icon_to_tray so the CDEX Win32 tray helper can select
+ the ReactOS Explorer tray when Wine also provides a Shell_TrayWnd.
+ Reuse Wine's existing notification serialization and preserve automatic
+ tray lookup for Shell_NotifyIconW.
+ For explicit targets, use a 2000 ms send timeout and distinguish tray
+ rejection from delivery failure through the last-error code.
+Last-Modified: Fri, 04 Dec 2026 20:17:44 +0300
 
 --- a/src/dlls/shell32/shell32.spec
 +++ b/src/dlls/shell32/shell32.spec
@@ -52,7 +56,7 @@ Last-Modified: Tue, 24 Nov 2026 00:00:00 +0300
      if (!tray)
      {
          SetLastError(E_FAIL);
-@@ -287,13 +285,52 @@
+@@ -287,13 +285,62 @@
      /* FIXME: balloon icon */
  
      cds.lpData = data;
@@ -86,13 +90,23 @@ Last-Modified: Tue, 24 Nov 2026 00:00:00 +0300
  
  /*************************************************************************
 + * Shell_NotifyIconW			[SHELL32.298]
++ *
++ * Send a tray notification using automatic Shell_TrayWnd lookup.
 + */
 +BOOL WINAPI Shell_NotifyIconW(DWORD dwMessage, PNOTIFYICONDATAW nid)
 +{
 +    return notify_icon(NULL, dwMessage, nid, FALSE);
 +}
 +
-+/* A FALSE reply with ERROR_SUCCESS means the tray rejected the request. */
++/*
++ * Send a Shell_NotifyIcon operation to the caller-selected tray window.
++ * tray and nid must be non-NULL. Reuses Wine's notification serialization
++ * and sends WM_COPYDATA with a 2000 ms timeout.
++ *
++ * Returns TRUE if the tray accepts the operation.
++ * FALSE with ERROR_SUCCESS means the tray rejected the operation.
++ * Other failures return FALSE and set the last-error code.
++ */
 +BOOL WINAPI wine_notify_icon_to_tray(HWND tray, DWORD message, PNOTIFYICONDATAW nid)
 +{
 +    if (!tray || !nid)
