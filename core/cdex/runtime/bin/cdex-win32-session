@@ -100,7 +100,7 @@ ensure_wine_prefix() {
 # Re-apply the display resolution the user last chose (persisted by Explorer to
 # C:\cusdeb\resolution on WM_DISPLAYCHANGE). The X server always starts at its
 # own default mode, so without this the user's choice is lost on every login.
-# Runs early, before reactos-explorer starts, so the shell initializes at the
+# Runs early, before CShell starts, so the shell initializes at the
 # correct resolution and no resize is needed afterwards.
 restore_saved_resolution() {
   local file="$REACTOS_PREFIX/drive_c/cusdeb/resolution"
@@ -135,7 +135,7 @@ if [ ! -d "$WINEPREFIX/drive_c/windows/system32" ] || [ ! -f "$REACTOS_REGISTRY_
 fi
 
 prepare_reactos_payload() {
-  if [ ! -x "$REACTOS_SOURCE_DIR/explorer.exe" ]; then
+  if [ ! -x "$REACTOS_SOURCE_DIR/cshell.exe" ]; then
     return 1
   fi
 
@@ -317,10 +317,10 @@ splash_update 90
 # color is set once on prefix creation and left to the user afterwards.
 ensure_reactos_ui_settings || log_stage "ui-settings-failed"
 restore_saved_resolution
-log_stage "reactos-explorer-start"
+log_stage "cshell-start"
 splash_update 95
 
-wine 'C:\reactos\reactos-explorer.exe' &
+wine 'C:\reactos\cshell.exe' &
 
 stop_splash
 wait "$wm_pid"

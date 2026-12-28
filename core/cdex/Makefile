@@ -94,7 +94,7 @@ CDEX_TARGETS := \
 	mizu.msstyles
 
 CDEX_ARTIFACTS := \
-	explorer.exe \
+	cshell.exe \
 	filebrowser.exe \
 	control.exe \
 	calc.exe \
@@ -235,7 +235,7 @@ install-in-container:
 	install -d "$(CDEX_DIR)"
 	for artifact in $(CDEX_ARTIFACTS); do \
 		case "$$artifact" in \
-			explorer.exe)    candidate="$(OUT_DIR)/base/shell/explorer/explorer.exe" ;; \
+			cshell.exe)      candidate="$(OUT_DIR)/base/shell/explorer/explorer.exe" ;; \
 			filebrowser.exe) candidate="$(OUT_DIR)/base/shell/filebrowser/filebrowser.exe" ;; \
 			control.exe)     candidate="$(OUT_DIR)/base/applications/control/control.exe" ;; \
 			calc.exe)        candidate="$(OUT_DIR)/base/applications/calc/calc.exe" ;; \

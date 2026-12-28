@@ -6,7 +6,7 @@ reg_add() {
   WINEDEBUG=-all wine reg add "$@" >/dev/null
 
   # The win64 prefix keeps separate 32/64-bit views of HKLM\Software
-  # (the 32-bit view lives under Wow6432Node). reactos-explorer is a
+  # (the 32-bit view lives under Wow6432Node). CShell is a
   # 32-bit process and reads shell registrations only from the 32-bit
   # view, so mirror the writes it depends on.
   case "$1" in
@@ -188,7 +188,7 @@ configure_reactos_registry() {
 
 # Re-apply the UI settings that external writers clobber, on every login:
 #  - wineboot re-runs wine.inf after every Wine upgrade and resets
-#    Winlogon\Shell to "explorer.exe" (reactos-explorer then refuses the
+#    Winlogon\Shell to "explorer.exe" (CShell then refuses the
 #    desktop role and exits, leaving an empty desktop) and the MS Shell Dlg
 #    aliases to Tahoma;
 #  - applying a theme (desk.cpl) rewrites the WindowMetrics fonts.
@@ -203,12 +203,12 @@ ensure_reactos_ui_settings() {
   # caption/message/status -17, menu/icon/smcaption -14.
   local logfont_tail="0000000000000000000000009001000000000000000001005500620075006E007400750020006400650072006900760061007400690076006500200043007500730044006500620000000000000000000000000000000000"
 
-  # reactos-explorer is a 32-bit process, so WOW64 redirects its HKLM\Software
+  # CShell is a 32-bit process, so WOW64 redirects its HKLM\Software
   # reads to Wow6432Node; reg_add mirrors this key there too (see its case
   # statement above). Without it, a win64 prefix would leave wine.inf's
-  # default Shell="explorer.exe" in the 32-bit view and reactos-explorer
+  # default Shell="explorer.exe" in the 32-bit view and CShell
   # would refuse the desktop role (opening a "My Documents" window instead).
-  reg_add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v Shell /t REG_SZ /d "reactos-explorer.exe" /f
+  reg_add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon" /v Shell /t REG_SZ /d "cshell.exe" /f
 
   reg_add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes" /v "MS Sans Serif" /t REG_SZ /d "$ui_font" /f
   reg_add "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes" /v "MS Shell Dlg" /t REG_SZ /d "$ui_font" /f
