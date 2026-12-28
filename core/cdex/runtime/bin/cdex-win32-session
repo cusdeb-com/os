@@ -9,45 +9,15 @@ export XCURSOR_THEME="Adwaita"
 export XCURSOR_SIZE=16
 export WINEDEBUG="${WINEDEBUG:--all}"
 
-# Session-wide Wine overrides: no Mono download (mscoree) and no Linux desktop
-# icons from wineboot (winemenubuilder); only CusDeb shortcuts should remain.
-# The builtin explorer.exe must stay enabled: win32u auto-spawns it as the
-# desktop/driver host, and without it no Wine window can be created at all.
-# It is prevented from stealing the shell role by a Wine patch instead
-# (set_shell_window is only honoured for shell-enabled named desktops).
-export WINEDLLOVERRIDES="mscoree=d;winemenubuilder.exe=d"
-
 REACTOS_SOURCE_DIR="/usr/share/cusdeb/cdex"
 REACTOS_PREFIX="$HOME/.wine"
 REACTOS_DRIVE_DIR="$REACTOS_PREFIX/drive_c/reactos"
 REACTOS_REGISTRY_MARKER="$REACTOS_PREFIX/.cusdeb-reactos-registry-ready"
 
-# The native ReactOS DLL overrides are scoped to the 32-bit shell processes:
-# a global export would make 64-bit Wine processes (wineboot, services, ...)
-# try to load the 32-bit native DLLs from system32 and abort. mscoree and
-# winemenubuilder.exe are disabled session-wide via WINEDLLOVERRIDES above.
-REACTOS_DLL_OVERRIDES="desk.cpl=n;shell32=n,b;shlwapi=n,b;browseui=n,b;rshell=n,b;shdocvw=n,b;version=n,b;comctl32=b;uxtheme=b"
-
-# Keep taskbar bridge state/control in the per-user runtime directory so
-# multiple users do not collide on the sticky /tmp shared files.
 : "${XDG_RUNTIME_DIR:=/run/user/$(id -u)}"
 mkdir -p "$XDG_RUNTIME_DIR"
-export REACTOS_TASKBAR_STATE="${REACTOS_TASKBAR_STATE:-$XDG_RUNTIME_DIR/reactos-taskbar-windows.json}"
-export REACTOS_TASKBAR_CONTROL="${REACTOS_TASKBAR_CONTROL:-$XDG_RUNTIME_DIR/reactos-taskbar-control.json}"
-# Exact taskbar button rects, written by the ReactOS explorer and consumed by
-# cdex-taskbar-bridge to point openbox's iconify animation at the button.
-export REACTOS_TASKBAR_BUTTONS="${REACTOS_TASKBAR_BUTTONS:-$XDG_RUNTIME_DIR/reactos-taskbar-buttons.json}"
-# Launch requests are written by Windows shortcuts to a Wine-mapped path under
-# C:\cusdeb and consumed by cdex-taskbar-bridge to start native Linux
-# applications.  The real file lives inside the Wine prefix.
-export REACTOS_LAUNCH_REQUEST="${REACTOS_LAUNCH_REQUEST:-$REACTOS_PREFIX/drive_c/cusdeb/launch-request}"
 
-BRIDGE_STATE="$REACTOS_TASKBAR_STATE"
-BRIDGE_CONTROL="$REACTOS_TASKBAR_CONTROL"
-BRIDGE_LAUNCH_REQUEST="$REACTOS_LAUNCH_REQUEST"
-BRIDGE_LOG="$HOME/cdex-taskbar-bridge.log"
 SESSION_LOG="$HOME/reactos-session-start.log"
-bridge_pid=""
 SPLASH_FD=""
 splash_pid=""
 
@@ -114,11 +84,7 @@ ensure_wine_prefix() {
   if [ ! -d "$WINEPREFIX/drive_c/windows/system32" ]; then
     log_stage "wineboot-start"
     wineserver -k 2>/dev/null || true
-    # winemenubuilder and explorer.exe are disabled via the session-wide
-    # WINEDLLOVERRIDES above, so Wine does not create its own Linux desktop
-    # icons (/ , My Documents, Internet Explorer, etc.) or its own shell;
-    # only CusDeb shortcuts should remain.
-    WINEDEBUG=-all wineboot --init
+    WINEDEBUG=-all WINEDLLOVERRIDES=mscoree=d wineboot --init
     wineserver -w
     log_stage "wineboot-done"
   fi
@@ -147,13 +113,6 @@ restore_saved_resolution() {
     xrandr --output "$output" --mode "$mode" >/dev/null 2>&1 || log_stage "resolution-restore-failed"
   fi
 }
-
-cleanup() {
-  if [ -n "$bridge_pid" ]; then
-    kill "$bridge_pid" >/dev/null 2>&1 || true
-  fi
-}
-trap cleanup EXIT
 
 if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
   exec /usr/bin/dbus-run-session -- "$0" "$@"
@@ -230,11 +189,6 @@ prepare_reactos_payload() {
     rm -f "$REACTOS_PREFIX/drive_c/windows/Fonts/Marlett.ttf"
     ln -s "$REACTOS_SOURCE_DIR/fonts/Marlett.ttf" "$REACTOS_PREFIX/drive_c/windows/Fonts/Marlett.ttf"
   fi
-
-  # Ensure the Wine prefix sees a stable C:\cusdeb\launch-request path for
-  # shortcuts that ask the taskbar bridge to start native Linux apps.
-  install -d "$REACTOS_PREFIX/drive_c/cusdeb"
-  : >"$REACTOS_PREFIX/drive_c/cusdeb/launch-request"
 }
 
 # Recreate the ReactOS/Windows-style shortcuts on every login.  The old
@@ -263,10 +217,7 @@ create_reactos_shortcuts() {
      "$REACTOS_PREFIX/drive_c/create-cusdeb-shortcuts.js"
   local cscript_rc=0
   # Suppress Wine debug spam; failure is logged by the caller via return value.
-  # The builtin shell libraries are forced here because shortcut creation must
-  # not pick up the ReactOS shell DLLs; the session-wide WINEDLLOVERRIDES
-  # already disables mscoree, winemenubuilder and the builtin explorer.
-  WINEDEBUG=-all WINEDLLOVERRIDES="$WINEDLLOVERRIDES;shell32=b;shlwapi=b;browseui=b;rshell=b;shdocvw=b;version=b" wine cscript.exe //nologo 'C:\\create-cusdeb-shortcuts.js' >/dev/null 2>&1 || cscript_rc=1
+  WINEDEBUG=-all wine cscript.exe //nologo 'C:\\create-cusdeb-shortcuts.js' >/dev/null 2>&1 || cscript_rc=1
   rm -f "$REACTOS_PREFIX/drive_c/create-cusdeb-shortcuts.js"
   # Wait for wineserver so that registry changes and shortcut writes are flushed
   # before Explorer starts.
@@ -306,13 +257,6 @@ wm_pid=$!
 sleep 1
 log_stage "openbox-started pid=$wm_pid"
 splash_update 15
-
-if [ -x /usr/bin/cdex-taskbar-bridge ]; then
-  rm -f "$BRIDGE_CONTROL" "$BRIDGE_LOG" 2>/dev/null || true
-  /usr/bin/cdex-taskbar-bridge --state "$BRIDGE_STATE" --control "$BRIDGE_CONTROL" --launch-request "$BRIDGE_LAUNCH_REQUEST" --buttons "$REACTOS_TASKBAR_BUTTONS" >"$BRIDGE_LOG" 2>&1 &
-  bridge_pid=$!
-  log_stage "bridge-started pid=$bridge_pid"
-fi
 
 # ---------------------------------------------------------------------------
 # Wine prefix + ReactOS payload.
@@ -376,7 +320,7 @@ restore_saved_resolution
 log_stage "reactos-explorer-start"
 splash_update 95
 
-WINEDLLOVERRIDES="$WINEDLLOVERRIDES;$REACTOS_DLL_OVERRIDES" wine 'C:\reactos\reactos-explorer.exe' &
+wine 'C:\reactos\reactos-explorer.exe' &
 
 stop_splash
 wait "$wm_pid"

@@ -180,12 +180,8 @@ configure_reactos_registry() {
     reg_add "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager" /v SizeName /t REG_SZ /d "Normal Size" /f
   fi
 
-  # Register the ReactOS browseui.dll. It is a 32-bit native DLL living in
-  # syswow64, so run the 32-bit regsvr32 with the native DLL overrides
-  # scoped to this invocation (a global export would poison 64-bit Wine
-  # processes in the win64 prefix).
-  WINEDEBUG=-all WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}shell32=n,b;shlwapi=n,b;browseui=n,b;rshell=n,b;shdocvw=n,b;version=n,b;comctl32=b;uxtheme=b" \
-    wine 'C:\windows\syswow64\regsvr32.exe' /s /i browseui.dll >/dev/null 2>&1 || true
+  # Register the packaged 32-bit browseui.dll by its full path.
+  WINEDEBUG=-all wine 'C:\windows\syswow64\regsvr32.exe' /s /i 'C:\reactos\browseui.dll' >/dev/null 2>&1 || true
   printf '%s\n' "$(date -Is)" >"$REACTOS_REGISTRY_MARKER"
   WINEDEBUG=-all wineserver -k || true
 }
