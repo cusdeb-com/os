@@ -1,0 +1,17 @@
+Description: Port OpenURLA from ReactOS
+ Call ShellExecuteA to open the supplied target, as proposed in CD/RFC-0002.
+Origin: ReactOS dll/win32/url/url_main.c
+Author: Evgeny Golyshev <eugulixes@cusdeb.com>
+
+--- a/src/dlls/url/url_main.c
++++ b/src/dlls/url/url_main.c
+@@ -89,7 +89,8 @@
+  */
+ void WINAPI OpenURLA(HWND hwnd, HINSTANCE inst, LPCSTR cmdline, INT show)
+ {
+-    FIXME("(%p, %p, %s, %d): stub!\n", hwnd, inst, debugstr_a(cmdline), show);
++    TRACE("(%p, %p, %s, %d)\n", hwnd, inst, debugstr_a(cmdline), show);
++    ShellExecuteA(hwnd, NULL, cmdline, NULL, NULL, show);
+ }
+ 
+ /***********************************************************************

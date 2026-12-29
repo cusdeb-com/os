@@ -1,2 +1,3 @@
 0001-prevent-automatic-shell-window-registration-by-wine.patch
 integration/0001-add-xml-xsl-and-internet-shortcut-icons.patch
+integration/0002-port-openurla-from-reactos.patch
