@@ -150,7 +150,7 @@ prepare_reactos_payload() {
   # The payload DLLs and CPLs are 32-bit PE binaries. In a 64-bit prefix the
   # 32-bit system directory is syswow64; placing them in system32 would make
   # 64-bit Wine processes (wineboot, services, ...) fail to load them.
-  for dll in shell32.dll shlwapi.dll browseui.dll rshell.dll shdocvw.dll uxtheme.dll version.dll sendmail.dll w32time.dll; do
+  for dll in browseui.dll rshell.dll shdocvw.dll sendmail.dll w32time.dll; do
     rm -f "$REACTOS_PREFIX/drive_c/windows/syswow64/$dll"
     ln -s "$REACTOS_SOURCE_DIR/$dll" "$REACTOS_PREFIX/drive_c/windows/syswow64/$dll"
   done

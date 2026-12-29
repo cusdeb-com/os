@@ -58,13 +58,9 @@ CDEX_TARGETS := \
 	regedit \
 	wordpad \
 	hh \
-	shell32 \
 	browseui \
-	shlwapi \
 	rshell \
 	shdocvw \
-	uxtheme \
-	version \
 	sendmail \
 	w32time \
 	access \
@@ -85,12 +81,8 @@ CDEX_TARGETS := \
 	timedate \
 	usrmgr \
 	wined3dcfg \
-	cryptext \
-	ieframe \
-	msxml3 \
 	shimgvw \
 	themeui \
-	url \
 	mizu.msstyles
 
 CDEX_ARTIFACTS := \
@@ -108,13 +100,9 @@ CDEX_ARTIFACTS := \
 	regedit.exe \
 	wordpad.exe \
 	hh.exe \
-	shell32.dll \
 	browseui.dll \
-	shlwapi.dll \
 	rshell.dll \
 	shdocvw.dll \
-	uxtheme.dll \
-	version.dll \
 	sendmail.dll \
 	w32time.dll \
 	access.cpl \
@@ -135,12 +123,8 @@ CDEX_ARTIFACTS := \
 	timedate.cpl \
 	usrmgr.cpl \
 	wined3dcfg.cpl \
-	cryptext.dll \
-	ieframe.dll \
-	msxml3.dll \
 	shimgvw.dll \
 	themeui.dll \
-	url.dll \
 	mizu.msstyles
 
 .PHONY: all build clean image shell unpatch ensure-image
@@ -249,25 +233,17 @@ install-in-container:
 			regedit.exe)     candidate="$(OUT_DIR)/base/applications/regedit/regedit.exe" ;; \
 			wordpad.exe)     candidate="$(OUT_DIR)/base/applications/wordpad/wordpad.exe" ;; \
 			hh.exe)          candidate="$(OUT_DIR)/base/applications/hh/hh.exe" ;; \
-			shell32.dll)     candidate="$(OUT_DIR)/dll/win32/shell32/shell32.dll" ;; \
 			*.cpl) \
 				cpl_dir="$${artifact%.cpl}"; \
 				if [ "$$cpl_dir" = "odbccp32i" ]; then cpl_dir="odbccp32"; fi; \
 				candidate="$(OUT_DIR)/dll/cpl/$$cpl_dir/$$artifact" ;; \
 			browseui.dll)  candidate="$(OUT_DIR)/dll/win32/browseui/browseui.dll" ;; \
-			shlwapi.dll)   candidate="$(OUT_DIR)/dll/win32/shlwapi/shlwapi.dll" ;; \
 			rshell.dll)    candidate="$(OUT_DIR)/base/shell/rshell/rshell.dll" ;; \
 			shdocvw.dll)   candidate="$(OUT_DIR)/dll/win32/shdocvw/shdocvw.dll" ;; \
-			uxtheme.dll)   candidate="$(OUT_DIR)/dll/win32/uxtheme/uxtheme.dll" ;; \
-			version.dll)   candidate="$(OUT_DIR)/dll/win32/version/version.dll" ;; \
 			sendmail.dll)  candidate="$(OUT_DIR)/dll/shellext/sendmail/sendmail.dll" ;; \
 			w32time.dll)   candidate="$(OUT_DIR)/base/services/w32time/w32time.dll" ;; \
-			cryptext.dll)  candidate="$(OUT_DIR)/dll/shellext/cryptext/cryptext.dll" ;; \
-			ieframe.dll)   candidate="$(OUT_DIR)/dll/win32/ieframe/ieframe.dll" ;; \
-			msxml3.dll)    candidate="$(OUT_DIR)/dll/win32/msxml3/msxml3.dll" ;; \
 			shimgvw.dll)   candidate="$(OUT_DIR)/dll/win32/shimgvw/shimgvw.dll" ;; \
 			themeui.dll)   candidate="$(OUT_DIR)/dll/win32/themeui/themeui.dll" ;; \
-			url.dll)       candidate="$(OUT_DIR)/dll/win32/url/url.dll" ;; \
 			mizu.msstyles) candidate="$(OUT_DIR)/media/themes/Mizu/mizu.msstyles/mizu.msstyles" ;; \
 			esac; \
 		if [ -z "$$candidate" ] || [ ! -f "$$candidate" ]; then \

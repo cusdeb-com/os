@@ -53,8 +53,7 @@ import_reactos_classes() {
     return 1
   fi
 
-  # The file is visible to Wine through C:\reactos, the same stable mapping
-  # used by the shell payload and by every DefaultIcon value in the export.
+  # The file is visible to Wine through the CDEX payload mapping.
   WINEDEBUG=-all wine regedit /S 'C:\reactos\reactos-classes.reg' >/dev/null 2>&1 || return 1
   # regedit returns before the wineserver has flushed the registry files.
   WINEDEBUG=-all wineserver -w >/dev/null 2>&1 || return 1
