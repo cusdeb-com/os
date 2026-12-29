@@ -30,6 +30,9 @@ export CCACHE_BASEDIR := $(REPO_DIR)
 export CCACHE_COMPILERCHECK := content
 
 CONFIGURE := $(REPO_DIR)/src/configure
+CONFIGURE_INPUTS := $(CONFIGURE) $(REPO_DIR)/Makefile
+# CDEX supplies the Display Properties applet.
+CONFIGURE_FLAGS := --disable-tests --disable-desk-cpl
 
 .PHONY: all build clean image shell unpatch ensure-image
 .PHONY: build-in-container install-in-container wine-build64 wine-build32
@@ -87,24 +90,26 @@ wine-build64: $(BUILD64)/Makefile
 	$(MAKE) -C "$(BUILD64)" -j$$(nproc)
 
 wine-build32:
-	@if [ ! -f "$(BUILD32)/Makefile" ] || [ "$(CONFIGURE)" -nt "$(BUILD32)/Makefile" ]; then \
+	@if [ ! -f "$(BUILD32)/Makefile" ] || \
+	    [ "$(CONFIGURE)" -nt "$(BUILD32)/Makefile" ] || \
+	    [ "$(REPO_DIR)/Makefile" -nt "$(BUILD32)/Makefile" ]; then \
 		echo "=== Configuring 32-bit Wine ==="; \
 		mkdir -p "$(BUILD32)"; \
 		cd "$(BUILD32)" && "$(CONFIGURE)" \
 		  --prefix="$(PREFIX)" \
 		  --with-wine64="$(BUILD64)" \
-		  --disable-tests; \
+		  $(CONFIGURE_FLAGS); \
 	fi
 	@echo "=== Building 32-bit Wine ==="
 	$(MAKE) -C "$(BUILD32)" -j$$(nproc)
 
-$(BUILD64)/Makefile: $(CONFIGURE)
+$(BUILD64)/Makefile: $(CONFIGURE_INPUTS)
 	@echo "=== Configuring 64-bit Wine ==="
 	mkdir -p "$(BUILD64)"
 	cd "$(BUILD64)" && "$(CONFIGURE)" \
 	  --prefix="$(PREFIX)" \
 	  --enable-win64 \
-	  --disable-tests
+	  $(CONFIGURE_FLAGS)
 
 # Internal container install interface. Called by debian/rules after
 # the build phase has completed.

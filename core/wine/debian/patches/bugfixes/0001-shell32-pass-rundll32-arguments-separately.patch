@@ -1,0 +1,18 @@
+Description: Pass arguments separately when launching Display Properties
+ The desktop Properties command passes the entire rundll32 command line
+ to ShellExecuteA as the executable name, so Wine cannot launch desk.cpl.
+ Pass rundll32.exe and its arguments separately, as proposed in CD/RFC-0002.
+Author: Evgeny Golyshev <eugulixes@cusdeb.com>
+
+--- a/src/dlls/shell32/shlview_cmenu.c
++++ b/src/dlls/shell32/shlview_cmenu.c
+@@ -1515,7 +1515,8 @@
+ 
+             case FCIDM_SHVIEW_PROPERTIES:
+                 if (This->desktop) {
+-		    ShellExecuteA(lpcmi->hwnd, "open", "rundll32.exe shell32.dll,Control_RunDLL desk.cpl", NULL, NULL, SW_SHOWNORMAL);
++		    ShellExecuteA(lpcmi->hwnd, "open", "rundll32.exe",
++		                  "shell32.dll,Control_RunDLL desk.cpl", NULL, SW_SHOWNORMAL);
+ 		} else {
+ 		    FIXME("launch item properties dialog\n");
+ 		}
