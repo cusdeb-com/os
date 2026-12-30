@@ -1,0 +1,21 @@
+Description: Open folders from the desktop ShellView
+ The My Computer virtual folder has the SFGAO_FOLDER flag set. In
+ Wine's original implementation, ShellView_OpenSelectedItems() skips
+ folders with this flag without calling ShellExecuteExW(). Add
+ an exception for the desktop view, identified by FWF_DESKTOP, so that
+ double-clicking My Computer on the desktop triggers a call to
+ ShellExecuteExW(), as proposed in CD/RFC-0002.
+Author: Evgeny Golyshev <eugulixes@cusdeb.com>
+
+--- a/src/dlls/shell32/shlview.c
++++ b/src/dlls/shell32/shlview.c
+@@ -1011,7 +1011,8 @@
+ 	  attribs = SFGAO_FOLDER;
+ 	  hr = IShellFolder_GetAttributesOf(This->pSFParent, 1, &pidl, &attribs);
+ 
+-	  if (SUCCEEDED(hr) && ! (attribs & SFGAO_FOLDER))
++	  if (SUCCEEDED(hr) && (!(attribs & SFGAO_FOLDER) ||
++	                       (This->FolderSettings.fFlags & FWF_DESKTOP)))
+ 	  {
+ 	    SHELLEXECUTEINFOW shexinfo;
+ 
