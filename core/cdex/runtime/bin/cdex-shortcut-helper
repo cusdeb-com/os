@@ -49,8 +49,6 @@ runuser_wine_env() {
         export WINEPREFIX="$HOME/.wine"
         export WINEARCH=win64
         export WINEDEBUG=-all
-        # Use the built-in ReactOS shell DLLs so shortcuts match the payload.
-        export WINEDLLOVERRIDES="winemenubuilder.exe=d;shell32=b;shlwapi=b;browseui=b;rshell=b;shdocvw=b;version=b"
         export DISPLAY="${DISPLAY:-:0}"
         export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
         [ -r "$XAUTHORITY" ] || export XAUTHORITY="$HOME/.Xauthority"

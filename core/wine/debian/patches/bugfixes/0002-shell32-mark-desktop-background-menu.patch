@@ -1,0 +1,30 @@
+Description: Mark the desktop background menu in ShellView
+ When creating the background context menu, ShellView passes
+ desktop = FALSE, causing the Properties handler to treat the desktop
+ background as a regular folder background and skip launching desk.cpl.
+ Make ShellView set desktop = TRUE when creating the desktop background
+ context menu.
+Author: Evgeny Golyshev <eugulixes@cusdeb.com>
+
+--- a/src/dlls/shell32/shlview.c
++++ b/src/dlls/shell32/shlview.c
+@@ -1108,10 +1108,18 @@
+ 	else	/* background context menu */
+ 	{
+ 	  IContextMenu2 *pCM;
++	  IShellFolder *desktop;
++	  BOOL is_desktop = FALSE;
++
++	  if (SUCCEEDED(SHGetDesktopFolder(&desktop)))
++	  {
++	      is_desktop = This->pSFParent == desktop;
++	      IShellFolder_Release(desktop);
++	  }
+ 
+ 	  hMenu = CreatePopupMenu();
+ 
+-	  BackgroundMenu_Constructor(This->pSFParent, FALSE, &IID_IContextMenu2, (void**)&pCM);
++	  BackgroundMenu_Constructor(This->pSFParent, is_desktop, &IID_IContextMenu2, (void**)&pCM);
+ 	  IContextMenu2_QueryContextMenu(pCM, hMenu, 0, FCIDM_SHVIEWFIRST, FCIDM_SHVIEWLAST, 0);
+ 
+ 	  uCommand = TrackPopupMenu( hMenu, TPM_LEFTALIGN | TPM_RETURNCMD,x,y,0,This->hWnd,NULL);

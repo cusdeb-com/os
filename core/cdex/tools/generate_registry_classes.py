@@ -44,7 +44,7 @@ ASSOCIATION_VALUES = {"@", "content type", "perceivedtype"}
 
 CLASSES_REGISTRY_PREFIX = r"HKEY_LOCAL_MACHINE\SOFTWARE\Classes"
 
-COMPATIBILITY_ICON_RECORDS = {"InternetShortcut": r'@="C:\\reactos\\url.dll,0"'}
+COMPATIBILITY_ICON_RECORDS = {"InternetShortcut": r'@="C:\\windows\\system32\\url.dll,0"'}
 
 HEX_VALUE = re.compile(r"hex(?:\((\d+)\))?:(.*)", re.IGNORECASE | re.DOTALL)
 
@@ -63,24 +63,23 @@ IMAGE_VIEWER_RUNTIME_COMMAND = (
 )
 
 # Provider filenames allowed in generated DefaultIcon values.
+WINE_ICON_PROVIDERS = frozenset(
+    {"shell32.dll", "msxml3.dll", "ieframe.dll", "cryptext.dll", "url.dll"}
+)
+
 KNOWN_ICON_PROVIDERS = frozenset(
     {
-        "shell32.dll",
         "shimgvw.dll",
         "wordpad.exe",
         "themeui.dll",
-        "msxml3.dll",
         "regedit.exe",
-        "ieframe.dll",
         "clipbrd.exe",
         "eventvwr.exe",
         "mstsc.exe",
-        "cryptext.dll",
         "mshta.exe",
-        "url.dll",
         "hh.exe",
     }
-)
+) | WINE_ICON_PROVIDERS
 
 # Matches paths to known providers in non-icon registry values.
 KNOWN_PROVIDER_PATH_PATTERN = re.compile(
@@ -92,7 +91,7 @@ KNOWN_PROVIDER_PATH_PATTERN = re.compile(
 
 # Matches the concrete provider path emitted by normalization.
 NORMALIZED_PROVIDER_PATH = re.compile(
-    r"(?i)^C:\\{1,2}reactos\\{1,2}([^\\,\"]+\.[^\\,\"]+)$"
+    r"(?i)^C:\\{1,2}(?:reactos|windows\\{1,2}system32)\\{1,2}([^\\,\"]+\.[^\\,\"]+)$"
 )
 
 # Matches provider paths in DefaultIcon values before they are normalized.
@@ -580,12 +579,8 @@ def _normalize(record: str, provider_pattern: re.Pattern[str]) -> str:
 
     Normalization has three steps:
     1. Remove ``hivexregedit`` string type annotations.
-    2. Replace the possible source forms of an icon provider's path
-       (``%SystemRoot%``, ``C:\\Windows``, ``C:\\ReactOS``) with the
-       concrete path under ``C:\\reactos``, where the ReactOS payload is
-       mounted in the CDEX Wine prefix. Concrete paths make icon lookup
-       reliable after the generated fragment is imported into a Wine
-       prefix.
+    2. Rewrite icon provider paths to the system directory for Wine or
+       to the CDEX payload directory for CDEX components.
     3. Re-encode the value's registry escaping, so it stays canonical
        regardless of how step 2 or the original export formatted it.
 
@@ -597,9 +592,16 @@ def _normalize(record: str, provider_pattern: re.Pattern[str]) -> str:
         The normalized registry record.
     """
     record = TYPE_PREFIX.sub("=", record)
-    record = provider_pattern.sub(
-        lambda match: f"C:\\\\reactos\\\\{match.group(1)}", record
-    )
+    def provider_path(match: re.Match[str]) -> str:
+        name = match.group(1)
+        directory = (
+            r"C:\\windows\\system32"
+            if name.casefold() in WINE_ICON_PROVIDERS
+            else r"C:\\reactos"
+        )
+        return rf"{directory}\\{name}"
+
+    record = provider_pattern.sub(provider_path, record)
     value_start = record.find("=") + 1
     raw_value = record[value_start:]
     if raw_value.startswith('"') and raw_value.endswith('"'):

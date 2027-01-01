@@ -1,0 +1,30 @@
+Description: Add XML, XSL and Internet shortcut icons
+ Register the ReactOS icons in msxml3.dll and url.dll so CDEX can use
+ the Wine DLLs as icon providers, as proposed in CD/RFC-0002.
+Author: Evgeny Golyshev <eugulixes@cusdeb.com>
+
+--- a/src/dlls/msxml3/rsrc.rc
++++ b/src/dlls/msxml3/rsrc.rc
+@@ -16,3 +16,9 @@
+ 
+ /* @makedep: msxml3.manifest */
+ WINE_MANIFEST 24 msxml3.manifest
++
++/* @makedep: ../../../resources/dlls/msxml3/128.ico */
++128 ICON ../../../resources/dlls/msxml3/128.ico
++
++/* @makedep: ../../../resources/dlls/msxml3/129.ico */
++129 ICON ../../../resources/dlls/msxml3/129.ico
+--- a/src/dlls/url/Makefile.in
++++ b/src/dlls/url/Makefile.in
+@@ -6,4 +6,5 @@
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
++	rsrc.rc \
+ 	url_main.c
+--- /dev/null
++++ b/src/dlls/url/rsrc.rc
+@@ -0,0 +1,2 @@
++/* @makedep: ../../../resources/dlls/url/102.ico */
++102 ICON ../../../resources/dlls/url/102.ico

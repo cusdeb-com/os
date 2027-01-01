@@ -1,0 +1,219 @@
+Description: Draw the desktop wallpaper in ShellView
+ Reload the wallpaper on WM_SETTINGCHANGE and paint it behind
+ the transparent desktop list view, as proposed in CD/RFC-0002.
+ Also preserve the image aspect ratio in Fit and Fill modes.
+Author: Evgeny Golyshev <eugulixes@cusdeb.com>
+
+--- a/src/dlls/shell32/shlview.c
++++ b/src/dlls/shell32/shlview.c
+@@ -52,6 +52,7 @@
+ #include "shlguid.h"
+ #include "wingdi.h"
+ #include "winuser.h"
++#include "winreg.h"
+ #include "shlobj.h"
+ #include "shobjidl.h"
+ #include "shresdef.h"
+@@ -108,6 +109,15 @@
+     INT     nHeaderID;
+     INT     nLastHeaderID;
+ }LISTVIEW_SORT_INFO, *LPLISTVIEW_SORT_INFO;
++
++enum wallpaper_placement
++{
++    WALLPAPER_CENTER,
++    WALLPAPER_STRETCH = 2,
++    WALLPAPER_FIT = 6,
++    WALLPAPER_FILL = 10,
++    WALLPAPER_TILE,
++};
+ 
+ typedef struct
+ {
+@@ -128,6 +138,8 @@
+ 	HWND		hWndList;	/* ListView control */
+ 	HWND		hWndParent;
+ 	FOLDERSETTINGS	FolderSettings;
++        HBITMAP         wallpaper;
++        enum wallpaper_placement wallpaper_placement;
+ 	HMENU		hMenu;
+ 	UINT		uState;
+ 	UINT		cidl;
+@@ -382,6 +394,112 @@
+     return ret;
+ }
+ 
++static UINT read_wallpaper_option(HKEY key, const WCHAR *name)
++{
++    WCHAR value[16];
++    DWORD size = sizeof(value);
++
++    if (RegGetValueW(key, NULL, name, RRF_RT_REG_SZ, NULL, value, &size)) return 0;
++    return wcstoul(value, NULL, 10);
++}
++
++static void load_desktop_wallpaper(IShellViewImpl *view)
++{
++    HBITMAP wallpaper = NULL;
++    enum wallpaper_placement placement = WALLPAPER_CENTER;
++    WCHAR path[MAX_PATH];
++    DWORD size = sizeof(path);
++    HKEY key;
++
++    if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Desktop", 0, KEY_QUERY_VALUE, &key))
++    {
++        if (!RegGetValueW(key, NULL, L"Wallpaper", RRF_RT_REG_SZ,
++                          NULL, path, &size) && *path)
++            wallpaper = LoadImageW(NULL, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
++
++        if (read_wallpaper_option(key, L"TileWallpaper"))
++            placement = WALLPAPER_TILE;
++        else
++            placement = read_wallpaper_option(key, L"WallpaperStyle");
++        RegCloseKey(key);
++    }
++
++    if (view->wallpaper) DeleteObject(view->wallpaper);
++    view->wallpaper = wallpaper;
++    view->wallpaper_placement = placement;
++}
++
++static void draw_desktop_wallpaper(const IShellViewImpl *view, HDC hdc)
++{
++    HDC image_dc;
++    HGDIOBJ previous;
++    BITMAP bitmap;
++    RECT rect;
++    int width, height, image_width, image_height, x, y;
++
++    GetClientRect(view->hWnd, &rect);
++    FillRect(hdc, &rect, GetSysColorBrush(COLOR_DESKTOP));
++    width = rect.right - rect.left;
++    height = rect.bottom - rect.top;
++    if (width <= 0 || height <= 0 || !view->wallpaper
++            || !GetObjectW(view->wallpaper, sizeof(bitmap), &bitmap)
++            || bitmap.bmWidth <= 0 || bitmap.bmHeight <= 0)
++        return;
++
++    if (!(image_dc = CreateCompatibleDC(hdc))) return;
++    if (!(previous = SelectObject(image_dc, view->wallpaper)))
++    {
++        DeleteDC(image_dc);
++        return;
++    }
++
++    image_width = bitmap.bmWidth;
++    image_height = bitmap.bmHeight;
++    if (view->wallpaper_placement == WALLPAPER_TILE)
++    {
++        for (y = 0; y < height; y += image_height)
++            for (x = 0; x < width; x += image_width)
++                BitBlt(hdc, x, y, image_width, image_height, image_dc, 0, 0, SRCCOPY);
++    }
++    else
++    {
++        int saved_dc = SaveDC(hdc);
++
++        if (view->wallpaper_placement == WALLPAPER_STRETCH)
++        {
++            image_width = width;
++            image_height = height;
++        }
++        else if (view->wallpaper_placement == WALLPAPER_FIT || view->wallpaper_placement == WALLPAPER_FILL)
++        {
++            BOOL wider = (LONGLONG)image_width * height >= (LONGLONG)image_height * width;
++
++            if (wider == (view->wallpaper_placement == WALLPAPER_FIT))
++            {
++                image_height = max(1, MulDiv(bitmap.bmHeight, width, bitmap.bmWidth));
++                image_width = width;
++            }
++            else
++            {
++                image_width = max(1, MulDiv(bitmap.bmWidth, height, bitmap.bmHeight));
++                image_height = height;
++            }
++        }
++
++        if (saved_dc)
++        {
++            IntersectClipRect(hdc, rect.left, rect.top, rect.right, rect.bottom);
++            SetStretchBltMode(hdc, HALFTONE);
++            SetBrushOrgEx(hdc, 0, 0, NULL);
++        }
++        StretchBlt(hdc, rect.left + (width - image_width) / 2, rect.top + (height - image_height) / 2,
++                   image_width, image_height, image_dc, 0, 0, bitmap.bmWidth, bitmap.bmHeight, SRCCOPY);
++        if (saved_dc) RestoreDC(hdc, saved_dc);
++    }
++    SelectObject(image_dc, previous);
++    DeleteDC(image_dc);
++}
++
+ /**********************************************************
+ * ShellView_CreateList()
+ *
+@@ -426,18 +544,12 @@
+         This->ListViewSortInfo.nHeaderID = -1;
+         This->ListViewSortInfo.nLastHeaderID = -1;
+ 
+-        if (This->FolderSettings.fFlags & FWF_DESKTOP) {
+-          /*
+-           * FIXME: look at the registry value
+-           * HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ListviewShadow
+-           * and activate drop shadows if necessary
+-           */
+-           if (0)
+-             SendMessageW(This->hWndList, LVM_SETTEXTBKCOLOR, 0, CLR_NONE);
+-           else
+-             SendMessageW(This->hWndList, LVM_SETTEXTBKCOLOR, 0, GetSysColor(COLOR_DESKTOP));
+-
+-           SendMessageW(This->hWndList, LVM_SETTEXTCOLOR, 0, RGB(255,255,255));
++        if (This->FolderSettings.fFlags & FWF_DESKTOP)
++        {
++            load_desktop_wallpaper(This);
++            SendMessageW(This->hWndList, LVM_SETBKCOLOR, 0, CLR_NONE);
++            SendMessageW(This->hWndList, LVM_SETTEXTBKCOLOR, 0, CLR_NONE);
++            SendMessageW(This->hWndList, LVM_SETTEXTCOLOR, 0, RGB(255, 255, 255));
+         }
+ 
+         /*  UpdateShellSettings(); */
+@@ -1144,6 +1256,8 @@
+ 	if(This->hWndList)
+ 	{
+ 	  MoveWindow(This->hWndList, 0, 0, wWidth, wHeight, TRUE);
++          if (This->FolderSettings.fFlags & FWF_DESKTOP)
++              InvalidateRect(This->hWndList, NULL, TRUE);
+ 	}
+ 
+ 	return S_OK;
+@@ -1735,14 +1849,28 @@
+           case WM_SETFONT:      return SendMessageW(pThis->hWndList, WM_SETFONT, wParam, lParam);
+           case WM_GETFONT:      return SendMessageW(pThis->hWndList, WM_GETFONT, wParam, lParam);
+ 
++          case WM_SETTINGCHANGE:
++            if ((pThis->FolderSettings.fFlags & FWF_DESKTOP) && (!wParam || wParam == SPI_SETDESKWALLPAPER))
++            {
++                load_desktop_wallpaper(pThis);
++                RedrawWindow(hWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
++            }
++            break;
++
+ 	  case WM_DESTROY:	
+ 				SHChangeNotifyDeregister(pThis->hNotify);
++                                if (pThis->wallpaper) DeleteObject(pThis->wallpaper);
++                                pThis->wallpaper = NULL;
+ 				RevokeDragDrop(pThis->hWnd);
+ 	                        break;
+ 
+ 	  case WM_ERASEBKGND:
+-	    if ((pThis->FolderSettings.fFlags & FWF_DESKTOP) ||
+-	        (pThis->FolderSettings.fFlags & FWF_TRANSPARENT))
++            if (pThis->FolderSettings.fFlags & FWF_DESKTOP)
++            {
++                draw_desktop_wallpaper(pThis, (HDC)wParam);
++                return 1;
++            }
++	    if (pThis->FolderSettings.fFlags & FWF_TRANSPARENT)
+ 	      return 1;
+ 	    break;
+ 	}

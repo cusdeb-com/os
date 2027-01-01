@@ -64,14 +64,14 @@ var desktopEntries = [
 // The entry is always removed first so installed systems drop the shortcut
 // after the first non-live login, then it is recreated only while live.
 var desktopEntriesToRemove = [];
-var calamaresEntry = ["Install CusDeb OS", "C:\\windows\\system32\\cmd.exe", "/c echo calamares > C:\\cusdeb\\launch-request", "C:\\windows\\system32", "Install CusDeb OS", "C:\\windows\\system32\\shell32.dll,188"];
+var calamaresEntry = ["Install CusDeb OS", "Z:\\usr\\bin\\cdex-calamares-launcher", "", "", "Install CusDeb OS", "C:\\windows\\system32\\shell32.dll,188"];
 desktopEntriesToRemove.push(calamaresEntry[0]);
 if (shell.Environment("PROCESS")("CUSDEB_LIVE") === "1") {
   desktopEntries.push(calamaresEntry);
 }
 
 var programsEntries = [
-  ["Administrative Tools\\Terminal", "C:\\windows\\system32\\cmd.exe", "/c echo terminal > C:\\cusdeb\\launch-request", "C:\\windows\\system32", "Terminal", "C:\\windows\\system32\\cmd.exe,0"],
+  ["Administrative Tools\\Terminal", "Z:\\usr\\bin\\xterm", "", "", "Terminal", "C:\\windows\\system32\\cmd.exe,0"],
   ["Accessories\\Paint", "C:\\reactos\\mspaint.exe", "", "C:\\reactos", "Paint", ""],
   ["Accessories\\Calculator", "C:\\reactos\\calc.exe", "", "C:\\reactos", "Calculator", ""],
   ["Games\\Minesweeper", "C:\\reactos\\winmine.exe", "", "C:\\reactos", "Minesweeper", ""],

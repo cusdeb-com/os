@@ -1,0 +1,19 @@
+Description: Prevent automatic shell window registration by Wine
+ On startup, CShell checks whether a shell already exists. If so, it
+ switches to File Explorer launch mode without creating the desktop or
+ taskbar. Modify Wine to leave the shell role available for CDEX, as
+ proposed in CD/RFC-0002.
+Author: Evgeny Golyshev <eugulixes@cusdeb.com>
+
+--- a/src/programs/explorer/desktop.c
++++ b/src/programs/explorer/desktop.c
+@@ -1321,7 +1321,8 @@
+ 
+     /* Ideally we would set the window of an IShellView here, but we never
+        actually create one, so the desktop window itself will have to do. */
+-    set_shell_window( hwnd );
++    if (enable_shell)
++        set_shell_window( hwnd );
+ 
+     /* run the desktop message loop */
+     if (hwnd)

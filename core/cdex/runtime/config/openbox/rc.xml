@@ -327,7 +327,7 @@
     </context>
   </mouse>
   <applications>
-    <application class="reactos-explorer.exe" title="Program Manager">
+    <application class="cshell.exe" title="Program Manager">
       <decor>no</decor>
       <focus>no</focus>
       <skip_taskbar>yes</skip_taskbar>
