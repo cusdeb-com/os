@@ -1,0 +1,80 @@
+Description: Handle default folder navigation in the CDEX shell browser
+ Implement navigation logic in OnDefaultCommand(), which Wine's
+ ShellView calls on a double-click. Retrieve the selection from
+ ShellView and pass the selected item's PIDL to BrowseObject() if
+ exactly one item with the SFGAO_FOLDER attribute is selected.
+ Otherwise, return S_FALSE to let ShellView handle the command. This
+ enables users to open folders and drives in File Explorer by
+ double-clicking them.
+ .
+ See CD/RFC-0002 (Folder Navigation in File Explorer).
+Author: Evgeny Golyshev <eugulixes@cusdeb.com>
+
+--- a/src/dll/win32/browseui/shellbrowser.cpp
++++ b/src/dll/win32/browseui/shellbrowser.cpp
+@@ -262,6 +262,7 @@
+     public CWindowImpl<CShellBrowser, CWindow, CFrameWinTraits>,
+     public CComObjectRootEx<CComMultiThreadModelNoCS>,
+     public IShellBrowser,
++    public ICommDlgBrowser,
+     public IDropTarget,
+     public IServiceProvider,
+     public IProfferServiceImpl<CShellBrowser>,
+@@ -413,6 +414,11 @@
+     STDMETHOD(QueryActiveShellView)(IShellView **ppshv) override;
+     STDMETHOD(OnViewWindowActive)(IShellView *ppshv) override;
+     STDMETHOD(SetToolbarItems)(LPTBBUTTON lpButtons, UINT nButtons, UINT uFlags) override;
++
++    // *** ICommDlgBrowser methods ***
++    STDMETHOD(OnDefaultCommand)(IShellView *view) override;
++    STDMETHOD(OnStateChange)(IShellView *view, ULONG change) override;
++    STDMETHOD(IncludeObject)(IShellView *view, PCUITEMID_CHILD pidl) override;
+ 
+     // *** IDropTarget methods ***
+     STDMETHOD(DragEnter)(IDataObject *pDataObj, DWORD grfKeyState, POINTL pt, DWORD *pdwEffect) override;
+@@ -731,6 +737,7 @@
+         COM_INTERFACE_ENTRY_IID(IID_IOleCommandTarget, IOleCommandTarget)
+         COM_INTERFACE_ENTRY2_IID(IID_IOleWindow, IOleWindow, IDockingWindowSite)
+         COM_INTERFACE_ENTRY_IID(IID_IShellBrowser, IShellBrowser)
++        COM_INTERFACE_ENTRY_IID(IID_ICommDlgBrowser, ICommDlgBrowser)
+         COM_INTERFACE_ENTRY_IID(IID_IDropTarget, IDropTarget)
+         COM_INTERFACE_ENTRY_IID(IID_IServiceProvider, IServiceProvider)
+         COM_INTERFACE_ENTRY_IID(IID_IProfferService, IProfferService)
+@@ -2417,6 +2424,37 @@
+     return BrowseToPIDL(pidl, flags);
+ }
+ 
++HRESULT STDMETHODCALLTYPE CShellBrowser::OnDefaultCommand(IShellView *view)
++{
++    if (!view || view != fCurrentShellView.p || !fCurrentShellFolder)
++        return S_FALSE;
++
++    CComPtr<IDataObject> selection;
++    if (FAILED(view->GetItemObject(SVGIO_SELECTION, IID_PPV_ARG(IDataObject, &selection))) || !selection)
++        return S_FALSE;
++
++    CDataObjectHIDA items(selection);
++    if (!items || items->cidl != 1)
++        return S_FALSE;
++
++    PCUITEMID_CHILD pidl = HIDA_GetPIDLItem(items, 0);
++    SFGAOF attributes = SFGAO_FOLDER;
++    if (FAILED(fCurrentShellFolder->GetAttributesOf(1, &pidl, &attributes)) || !(attributes & SFGAO_FOLDER))
++        return S_FALSE;
++
++    return BrowseObject(pidl, SBSP_DEFBROWSER | SBSP_RELATIVE);
++}
++
++HRESULT STDMETHODCALLTYPE CShellBrowser::OnStateChange(IShellView *view, ULONG change)
++{
++    return S_OK;
++}
++
++HRESULT STDMETHODCALLTYPE CShellBrowser::IncludeObject(IShellView *view, PCUITEMID_CHILD pidl)
++{
++    return S_OK;
++}
++
+ HRESULT STDMETHODCALLTYPE CShellBrowser::GetViewStateStream(DWORD grfMode, IStream **ppStrm)
+ {
+     return E_NOTIMPL;
